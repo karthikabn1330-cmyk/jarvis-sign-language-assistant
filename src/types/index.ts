@@ -34,11 +34,22 @@ export interface RecognitionResult {
   matchedSampleId?: string;
 }
 
+export type DictionaryCategory = 
+  | 'Greetings' 
+  | 'Business communication' 
+  | 'Meetings' 
+  | 'Numbers' 
+  | 'Common expressions' 
+  | 'Professional communication'
+  | 'Pronouns'
+  | 'Responses'
+  | 'Alphabet (Finger Spelling)';
+
 export interface DictionaryEntry {
   id: string;
   phrase: string;
   label: string;
-  category: 'Greetings' | 'Business communication' | 'Meetings' | 'Numbers' | 'Common expressions' | 'Professional communication';
+  category: DictionaryCategory | string;
   videoUrl?: string;
   isVerifiedAvailable: boolean;
   description: string;

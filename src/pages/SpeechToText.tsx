@@ -1,16 +1,16 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { 
   Mic, 
   MicOff, 
   Copy, 
   Trash2, 
-  Check, 
   ArrowRight, 
   AlertTriangle, 
-  Sparkles, 
   Languages, 
-  Send, 
-  MessageSquare 
+  Volume2,
+  VolumeX,
+  Radio,
+  Sparkles
 } from 'lucide-react';
 import { speechService } from '../services/speechService';
 import { translationService, SUPPORTED_LANGUAGES } from '../services/translationService';
@@ -27,37 +27,44 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
   onAddMessage,
   onSendToSign
 }) => {
-  const [selectedLanguage, setSelectedLanguage] = useState<string>('en-IN');
+  const [selectedLanguage, setSelectedLanguage] = useState<string>('ta-IN');
   const [isListening, setIsListening] = useState<boolean>(false);
+  const [autoSpeakTranslation, setAutoSpeakTranslation] = useState<boolean>(true);
   const [liveTranscript, setLiveTranscript] = useState<string>('');
   const [liveTranslation, setLiveTranslation] = useState<string>('');
   const [transcriptsList, setTranscriptsList] = useState<{ original: string; english: string; lang: string }[]>([
-    { original: 'Good morning. How is our project progressing?', english: 'Good morning. How is our project progressing?', lang: 'English' }
+    { original: 'வணக்கம், எப்படி இருக்கிறீர்கள்?', english: 'Hello, how are you?', lang: 'Tamil' }
   ]);
   const [manualText, setManualText] = useState<string>('');
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   const recognizerRef = useRef<any>(null);
+  const shouldListenRef = useRef<boolean>(false);
   const isApiSupported = speechService.isSTTAvailable();
 
-  const toggleListening = () => {
-    setErrorMessage(null);
-
-    if (isListening) {
+  // Auto restart recognition when active
+  useEffect(() => {
+    return () => {
+      shouldListenRef.current = false;
       if (recognizerRef.current) {
-        recognizerRef.current.stop();
+        try { recognizerRef.current.stop(); } catch (e) {}
       }
-      setIsListening(false);
-      return;
+    };
+  }, []);
+
+  const startListeningWithLang = (langCode: string) => {
+    setErrorMessage(null);
+    if (recognizerRef.current) {
+      try { recognizerRef.current.stop(); } catch (e) {}
     }
 
     const rec = speechService.createRecognizer(
       async (transcript, isFinal) => {
         setLiveTranscript(transcript);
 
-        // Auto-translate to English
-        const translation = await translationService.translateToEnglish(transcript, selectedLanguage);
+        // Auto-detect and translate to English
+        const translation = await translationService.translateToEnglish(transcript, langCode);
         setLiveTranslation(translation.englishText);
 
         if (isFinal && transcript.trim()) {
@@ -65,23 +72,56 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
         }
       },
       (error) => {
-        setErrorMessage(error);
-        setIsListening(false);
+        if (error.includes('denied')) {
+          setErrorMessage('Microphone access denied. Please click the lock icon in your browser address bar to allow microphone.');
+          setIsListening(false);
+          shouldListenRef.current = false;
+        }
       },
       (listeningState) => {
         setIsListening(listeningState);
+        // Automatically restart if user hasn't explicitly clicked stop
+        if (!listeningState && shouldListenRef.current) {
+          setTimeout(() => {
+            if (shouldListenRef.current) {
+              try { recognizerRef.current?.start(); } catch (e) {}
+            }
+          }, 300);
+        }
       },
-      selectedLanguage
+      langCode
     );
 
     if (rec) {
       recognizerRef.current = rec;
       try {
         rec.start();
+        shouldListenRef.current = true;
+        setIsListening(true);
       } catch (err: any) {
-        setErrorMessage('Unable to start microphone: ' + (err.message || 'Busy'));
+        setErrorMessage('Unable to activate microphone: ' + (err.message || 'System busy'));
         setIsListening(false);
+        shouldListenRef.current = false;
       }
+    }
+  };
+
+  const toggleListening = () => {
+    if (isListening || shouldListenRef.current) {
+      shouldListenRef.current = false;
+      if (recognizerRef.current) {
+        try { recognizerRef.current.stop(); } catch (e) {}
+      }
+      setIsListening(false);
+    } else {
+      startListeningWithLang(selectedLanguage);
+    }
+  };
+
+  const handleLanguageChange = (langCode: string) => {
+    setSelectedLanguage(langCode);
+    if (isListening || shouldListenRef.current) {
+      startListeningWithLang(langCode);
     }
   };
 
@@ -94,10 +134,15 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
     setLiveTranscript('');
     setLiveTranslation('');
 
+    // Audio Output: Speak the translated English text automatically if enabled
+    if (autoSpeakTranslation) {
+      speechService.speak(cleanEnglish, { rate: 1.0, pitch: 1.0 });
+    }
+
     onAddMessage({
       sender: 'hearing',
       senderName: `Spoken Voice (${lang})`,
-      text: lang !== 'English' ? `${cleanOriginal} -> [English: "${cleanEnglish}"]` : cleanEnglish
+      text: lang !== 'English' ? `${cleanOriginal} -> "${cleanEnglish}"` : cleanEnglish
     });
   };
 
@@ -107,6 +152,10 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
     const translation = await translationService.translateToEnglish(manualText, selectedLanguage);
     commitTranscript(manualText, translation.englishText, translation.detectedLanguage);
     setManualText('');
+  };
+
+  const playAudio = (text: string) => {
+    speechService.speak(text, { rate: 1.0 }, true);
   };
 
   const copyToClipboard = (text: string, index: number) => {
@@ -132,13 +181,13 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
       <div className="border-b border-slate-800/80 pb-4">
         <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-purple-950/80 border border-purple-500/30 text-purple-300 text-xs font-mono font-semibold mb-1">
           <Mic className="w-3.5 h-3.5" />
-          <span>SPOKEN VOICE RECOGNITION</span>
+          <span>REAL-TIME VOICE ENGINE</span>
         </div>
         <h2 className="text-2xl font-bold text-white tracking-tight">
-          Speech to Text & Multilingual Translation
+          Speech to Text & Live Audio Translation
         </h2>
         <p className="text-xs text-slate-400">
-          Speak in Hindi, Tamil, Telugu, or English &bull; Automatic translation to English &bull; Direct pipeline to Sign Language visualizer.
+          Speak in Tamil, Hindi, Telugu, or English &bull; Instant English text translation &bull; Automatic English audio output.
         </p>
       </div>
 
@@ -147,214 +196,195 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
         <div className="p-4 rounded-2xl bg-amber-950/40 border border-amber-500/40 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
           <div>
-            <div className="text-xs font-bold text-amber-300">
-              Web Speech API Not Native in this Browser Engine
+            <div className="text-xs font-bold text-amber-300">Browser Audio Requirement</div>
+            <div className="text-xs text-amber-200/80 mt-0.5">
+              Please use Google Chrome, Microsoft Edge, or a Web Speech API-compatible browser for live microphone recognition.
             </div>
-            <p className="text-xs text-slate-300 mt-1">
-              Google Chrome and Microsoft Edge provide built-in SpeechRecognition. You can still use the manual text entry console below for full two-way communication testing.
-            </p>
           </div>
         </div>
       )}
 
-      {/* Main Microphone Console Card */}
-      <div className="p-6 md:p-8 rounded-3xl bg-[#090f1d] border border-purple-500/30 shadow-2xl space-y-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
-            <div className={`w-14 h-14 rounded-2xl flex items-center justify-center transition-all ${
-              isListening
-                ? 'bg-rose-500/20 border-2 border-rose-500 text-rose-400 animate-pulse shadow-[0_0_25px_rgba(244,63,94,0.4)]'
-                : 'bg-slate-900 border border-slate-800 text-slate-400'
-            }`}>
-              <Mic className="w-7 h-7" />
-            </div>
-
-            <div>
-              <div className="text-xs font-mono text-purple-400 uppercase tracking-wider font-semibold">
-                Voice Input Channel
-              </div>
-              <h3 className="text-xl font-bold text-white">
-                {isListening ? 'Listening & Auto-Translating...' : 'Microphone Ready'}
-              </h3>
-            </div>
+      {/* Controls Bar */}
+      <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
+        {/* Language Selection */}
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 text-xs font-semibold text-slate-300">
+            <Languages className="w-4 h-4 text-cyan-400" />
+            <span>Spoken Language:</span>
           </div>
-
-          <div className="flex flex-wrap items-center gap-3">
-            {/* Language Selector Dropdown */}
-            <div className="flex items-center gap-1.5 bg-slate-900 border border-slate-700 rounded-xl px-3 py-2">
-              <Languages className="w-4 h-4 text-cyan-400" />
-              <select
-                value={selectedLanguage}
-                onChange={(e) => {
-                  setSelectedLanguage(e.target.value);
-                  if (isListening) {
-                    toggleListening(); // Restart with new language
-                  }
-                }}
-                className="bg-transparent text-xs text-slate-200 font-mono focus:outline-none cursor-pointer"
-              >
-                {SUPPORTED_LANGUAGES.map((lang) => (
-                  <option key={lang.code} value={lang.code} className="bg-slate-950">
-                    {lang.flag} {lang.name} ({lang.nativeName})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <button
-              onClick={toggleListening}
-              className={`px-6 py-3 rounded-xl font-bold text-sm flex items-center gap-2 transition-all cursor-pointer ${
-                isListening
-                  ? 'bg-rose-600 hover:bg-rose-500 text-white shadow-[0_0_20px_rgba(244,63,94,0.5)] animate-pulse'
-                  : 'bg-gradient-to-r from-purple-500 to-indigo-600 hover:from-purple-400 hover:to-indigo-500 text-white shadow-[0_0_20px_rgba(168,85,247,0.3)]'
-              }`}
-            >
-              {isListening ? (
-                <>
-                  <MicOff className="w-4 h-4" />
-                  <span>Stop Listening</span>
-                </>
-              ) : (
-                <>
-                  <Mic className="w-4 h-4" />
-                  <span>Start Listening</span>
-                </>
-              )}
-            </button>
-          </div>
+          <select
+            value={selectedLanguage}
+            onChange={(e) => handleLanguageChange(e.target.value)}
+            className="bg-slate-950 border border-slate-700 text-slate-200 text-xs rounded-xl px-3 py-2 focus:outline-none focus:border-cyan-500 font-medium"
+          >
+            {SUPPORTED_LANGUAGES.map(lang => (
+              <option key={lang.code} value={lang.code}>
+                {lang.flag} {lang.name} ({lang.nativeName})
+              </option>
+            ))}
+          </select>
         </div>
 
-        {/* Live Audio Spectrum / Translation Banner */}
-        {isListening && (
-          <div className="p-4 rounded-2xl bg-slate-950 border border-rose-500/40 text-rose-200 text-sm font-mono space-y-2">
-            <div className="flex items-center justify-between text-xs text-rose-400">
-              <span className="flex items-center gap-2">
-                <span className="w-2 h-2 rounded-full bg-rose-500 animate-ping"></span>
-                ACTIVE STREAM &bull; AUTO-TRANSLATING TO ENGLISH
-              </span>
-              <span>{SUPPORTED_LANGUAGES.find(l => l.code === selectedLanguage)?.name}</span>
+        {/* Audio Output Toggle */}
+        <div className="flex items-center gap-4">
+          <button
+            onClick={() => setAutoSpeakTranslation(prev => !prev)}
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-medium transition-all ${
+              autoSpeakTranslation 
+                ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300' 
+                : 'bg-slate-950 border-slate-800 text-slate-400'
+            }`}
+          >
+            {autoSpeakTranslation ? <Volume2 className="w-3.5 h-3.5 text-emerald-400" /> : <VolumeX className="w-3.5 h-3.5" />}
+            <span>Auto Audio Output: {autoSpeakTranslation ? 'ON' : 'OFF'}</span>
+          </button>
+
+          {/* Main Mic Toggle Button */}
+          <button
+            onClick={toggleListening}
+            className={`flex items-center gap-2 px-5 py-2 rounded-xl font-bold text-xs shadow-lg transition-all ${
+              isListening
+                ? 'bg-rose-500 hover:bg-rose-600 text-white animate-pulse shadow-rose-500/30'
+                : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950 shadow-cyan-500/20'
+            }`}
+          >
+            {isListening ? (
+              <>
+                <Radio className="w-4 h-4 animate-spin" />
+                <span>Stop Listening</span>
+              </>
+            ) : (
+              <>
+                <Mic className="w-4 h-4" />
+                <span>Start Continuous Listening</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Error message */}
+      {errorMessage && (
+        <div className="p-3 rounded-xl bg-rose-950/50 border border-rose-500/30 text-rose-300 text-xs flex items-center justify-between">
+          <span>{errorMessage}</span>
+          <button onClick={() => setErrorMessage(null)} className="text-rose-400 hover:text-white">&times;</button>
+        </div>
+      )}
+
+      {/* Live Active Subtitle Display */}
+      {(liveTranscript || isListening) && (
+        <div className="p-6 rounded-2xl bg-gradient-to-br from-slate-900 to-cyan-950/40 border border-cyan-500/30 shadow-xl space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 text-xs font-mono font-bold text-cyan-300">
+              <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping"></span>
+              <span>LIVE SPEECH RECOGNITION</span>
             </div>
-            <div className="text-base text-white font-medium min-h-[30px]">
-              {liveTranscript || 'Listening... Please speak in ' + SUPPORTED_LANGUAGES.find(l => l.code === selectedLanguage)?.name}
+            <span className="text-[11px] text-slate-400">
+              Speak now in {SUPPORTED_LANGUAGES.find(l => l.code === selectedLanguage)?.name}...
+            </span>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-sm text-slate-300 font-medium">
+              <span className="text-slate-500 text-xs uppercase tracking-wider block font-mono">Recognized Speech:</span>
+              <p className="text-white text-lg font-semibold mt-0.5 min-h-[1.75rem]">
+                {liveTranscript || <span className="text-slate-500 italic">Listening for voice...</span>}
+              </p>
             </div>
+
             {liveTranslation && (
-              <div className="text-sm font-bold text-cyan-300 pt-2 border-t border-slate-800 font-sans">
-                &rarr; English Translation: &quot;{liveTranslation}&quot;
+              <div className="pt-2 border-t border-slate-800">
+                <span className="text-cyan-400 text-xs uppercase tracking-wider block font-mono flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5" />
+                  Translated English (Output):
+                </span>
+                <p className="text-cyan-200 text-xl font-bold mt-0.5">
+                  "{liveTranslation}"
+                </p>
               </div>
             )}
           </div>
-        )}
+        </div>
+      )}
 
-        {errorMessage && (
-          <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-800/80 text-rose-300 text-xs font-mono">
-            {errorMessage}
-          </div>
-        )}
+      {/* Manual Input Form */}
+      <form onSubmit={handleManualSubmit} className="flex gap-2">
+        <input
+          type="text"
+          value={manualText}
+          onChange={(e) => setManualText(e.target.value)}
+          placeholder={`Type in ${SUPPORTED_LANGUAGES.find(l => l.code === selectedLanguage)?.name} or English (e.g., வணக்கம், நன்றி)...`}
+          className="flex-1 bg-slate-900/90 border border-slate-800 rounded-xl px-4 py-2.5 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-cyan-500"
+        />
+        <button
+          type="submit"
+          className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold rounded-xl border border-slate-700 transition-colors"
+        >
+          Translate & Speak
+        </button>
+      </form>
 
-        {/* Manual Fallback Form */}
-        <form onSubmit={handleManualSubmit} className="pt-2 border-t border-slate-800/80">
-          <label className="block text-xs font-mono text-slate-400 mb-2">
-            Manual Text Entry / Translation Input:
-          </label>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              placeholder={`Type in ${SUPPORTED_LANGUAGES.find(l => l.code === selectedLanguage)?.name} (e.g. 'नमस्ते', 'வணக்கம்', 'Good morning')...`}
-              value={manualText}
-              onChange={(e) => setManualText(e.target.value)}
-              className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-4 py-3 text-xs md:text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-400 font-sans"
-            />
-            <button
-              type="submit"
-              disabled={!manualText.trim()}
-              className="px-5 py-3 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:bg-slate-800 disabled:text-slate-600 text-white font-semibold text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-            >
-              <Send className="w-4 h-4" />
-              <span>Translate</span>
-            </button>
-          </div>
-        </form>
-      </div>
-
-      {/* Recognized Transcripts List */}
-      <div className="rounded-3xl bg-[#090f1d] border border-slate-800 p-6 shadow-xl space-y-4">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <MessageSquare className="w-4 h-4 text-purple-400" />
-            <h3 className="text-sm font-bold text-slate-200">
-              Speech Transcripts & Sign Translation Pipeline
-            </h3>
-          </div>
-
+      {/* Transcripts History */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between text-xs font-semibold text-slate-400 px-1">
+          <span>Translation History ({transcriptsList.length})</span>
           {transcriptsList.length > 0 && (
             <button
               onClick={clearAllTranscripts}
-              className="flex items-center gap-1 text-xs text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
+              className="flex items-center gap-1 text-slate-400 hover:text-rose-400 transition-colors"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Clear History</span>
+              <Trash2 className="w-3 h-3" />
+              <span>Clear</span>
             </button>
           )}
         </div>
 
-        {transcriptsList.length === 0 ? (
-          <div className="p-8 text-center text-xs text-slate-500">
-            No transcripts recorded yet. Speak into the microphone or type above.
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {transcriptsList.map((item, idx) => (
-              <div
-                key={idx}
-                className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3 group"
-              >
-                <div className="flex-1 space-y-1">
-                  <div className="flex items-center gap-2">
-                    <span className="text-[10px] font-mono text-purple-400 uppercase tracking-wider font-semibold">
-                      #{transcriptsList.length - idx} &bull; {item.lang}
-                    </span>
-                  </div>
-                  <p className="text-sm text-slate-200 font-medium">
-                    &quot;{item.original}&quot;
-                  </p>
-                  {item.lang !== 'English' && (
-                    <div className="text-xs font-bold text-cyan-300 font-sans">
-                      &rarr; English: &quot;{item.english}&quot;
-                    </div>
-                  )}
+        <div className="space-y-2">
+          {transcriptsList.map((item, idx) => (
+            <div
+              key={idx}
+              className="p-4 rounded-xl bg-slate-900/70 border border-slate-800/80 flex items-center justify-between gap-4 hover:border-slate-700 transition-all"
+            >
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span className="px-2 py-0.5 rounded bg-slate-800 text-[10px] font-mono font-medium text-cyan-300">
+                    {item.lang}
+                  </span>
+                  <span className="text-xs text-slate-300 font-medium">{item.original}</span>
                 </div>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <button
-                    onClick={() => copyToClipboard(item.english, idx)}
-                    className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-xs flex items-center gap-1 transition-colors cursor-pointer"
-                    title="Copy text"
-                  >
-                    {copiedIndex === idx ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        <span className="text-emerald-400">Copied</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copy</span>
-                      </>
-                    )}
-                  </button>
-
-                  <button
-                    onClick={() => handleForwardToSign(item.english)}
-                    className="px-3 py-2 rounded-lg bg-gradient-to-r from-cyan-500 to-blue-600 hover:from-cyan-400 hover:to-blue-500 text-slate-950 font-bold text-xs flex items-center gap-1.5 shadow-[0_0_15px_rgba(0,242,254,0.25)] transition-all cursor-pointer"
-                  >
-                    <span>View in Sign Language</span>
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                <div className="text-sm font-bold text-white flex items-center gap-2">
+                  <ArrowRight className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+                  <span>{item.english}</span>
                 </div>
               </div>
-            ))}
-          </div>
-        )}
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  onClick={() => playAudio(item.english)}
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-cyan-500/20 text-slate-300 hover:text-cyan-300 transition-colors"
+                  title="Speak English audio"
+                >
+                  <Volume2 className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => copyToClipboard(item.english, idx)}
+                  className="p-2 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition-colors"
+                  title="Copy translated text"
+                >
+                  {copiedIndex === idx ? <span className="text-emerald-400 text-[10px]">Copied</span> : <Copy className="w-4 h-4" />}
+                </button>
+                <button
+                  onClick={() => handleForwardToSign(item.english)}
+                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-cyan-950/60 hover:bg-cyan-900 border border-cyan-500/30 text-cyan-300 text-xs font-semibold transition-colors"
+                  title="Show corresponding sign gesture"
+                >
+                  <span>Sign</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

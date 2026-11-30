@@ -2,7 +2,7 @@ import { SignSample, RecognitionResult, HandData } from '../../types';
 import { extractFeaturesFromHands, euclideanDistance, getFingerExtensionState } from './normalizer';
 import { SEED_SIGN_SAMPLES } from './seedData';
 
-const STORAGE_KEY = 'jarvis_sign_training_samples_v1';
+const STORAGE_KEY = 'jarvis_sign_training_samples_v2';
 // Distance threshold for a valid gesture match (63 normalized dimensions)
 const SINGLE_HAND_THRESHOLD = 3.8;
 const DUAL_HAND_THRESHOLD = 5.2;
