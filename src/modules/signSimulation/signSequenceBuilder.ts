@@ -38,25 +38,25 @@ export interface ISLTranslationPlan {
   steps: SignAnimationStep[];
 }
 
-// Comfortable resting poses directly above each anchored wrist pedestal
+// Comfortable resting poses directly in front of the back-wall wrist mounts
 export const REST_RIGHT: HandFKPose = {
-  pos: [-0.85, -0.75, 0.0],
-  rot: [0.25, 0.2, 0.06],
+  pos: [-0.85, -0.32, 0.1],
+  rot: [0.15, 0.15, 0.05],
   thumb: { curl: 0.25, spread: 0.1 },
-  index: { curl: 0.4, spread: 0 },
-  middle: { curl: 0.42, spread: 0 },
-  ring: { curl: 0.45, spread: 0 },
-  pinky: { curl: 0.48, spread: 0 },
+  index: { curl: 0.38, spread: 0 },
+  middle: { curl: 0.4, spread: 0 },
+  ring: { curl: 0.42, spread: 0 },
+  pinky: { curl: 0.45, spread: 0 },
 };
 
 export const REST_LEFT: HandFKPose = {
-  pos: [0.85, -0.75, 0.0],
-  rot: [0.25, -0.2, -0.06],
+  pos: [0.85, -0.32, 0.1],
+  rot: [0.15, -0.15, -0.05],
   thumb: { curl: 0.25, spread: 0.1 },
-  index: { curl: 0.4, spread: 0 },
-  middle: { curl: 0.42, spread: 0 },
-  ring: { curl: 0.45, spread: 0 },
-  pinky: { curl: 0.48, spread: 0 },
+  index: { curl: 0.38, spread: 0 },
+  middle: { curl: 0.4, spread: 0 },
+  ring: { curl: 0.42, spread: 0 },
+  pinky: { curl: 0.45, spread: 0 },
 };
 
 function makePose(partial: Partial<HandFKPose> & { pos?: [number, number, number]; rot?: [number, number, number] }): HandFKPose {
@@ -180,16 +180,16 @@ const WORD_GESTURES: Record<string, WordGestureDef> = {
   },
   NAMASTE: {
     handsCount: 2,
-    description: 'Both open palms pressed together upright at chest level',
+    description: 'Both open palms brought cleanly together upright at chest level',
     durationMs: 1200,
     frames: [
       {
-        right: makePose({ pos: [-0.24, -0.35, 0.25], rot: [0.1, 1.35, -0.1], ...OPEN_FLAT }),
-        left: makePose({ pos: [0.24, -0.35, 0.25], rot: [0.1, -1.35, 0.1], ...OPEN_FLAT }),
+        right: makePose({ pos: [-0.46, -0.32, 0.2], rot: [0.1, 1.15, -0.08], ...OPEN_FLAT }),
+        left: makePose({ pos: [0.46, -0.32, 0.2], rot: [0.1, -1.15, 0.08], ...OPEN_FLAT }),
       },
       {
-        right: makePose({ pos: [-0.18, -0.28, 0.3], rot: [0.2, 1.42, -0.06], ...OPEN_FLAT }),
-        left: makePose({ pos: [0.18, -0.28, 0.3], rot: [0.2, -1.42, 0.06], ...OPEN_FLAT }),
+        right: makePose({ pos: [-0.42, -0.24, 0.25], rot: [0.15, 1.25, -0.05], ...OPEN_FLAT }),
+        left: makePose({ pos: [0.42, -0.24, 0.25], rot: [0.15, -1.25, 0.05], ...OPEN_FLAT }),
       },
     ],
   },
@@ -237,8 +237,8 @@ const WORD_GESTURES: Record<string, WordGestureDef> = {
     description: 'Flat palm starts near chin and sweeps gracefully forward toward listener',
     durationMs: 1050,
     frames: [
-      { right: makePose({ pos: [0, -0.05, -0.05], rot: [0.35, 0, 0], ...OPEN_FLAT }), left: REST_LEFT },
-      { right: makePose({ pos: [0, -0.35, 0.55], rot: [1.05, 0, 0], ...OPEN_FLAT }), left: REST_LEFT },
+      { right: makePose({ pos: [-0.25, -0.05, 0.05], rot: [0.25, 0.15, 0], ...OPEN_FLAT }), left: REST_LEFT },
+      { right: makePose({ pos: [-0.25, -0.32, 0.45], rot: [0.75, 0.15, 0], ...OPEN_FLAT }), left: REST_LEFT },
     ],
   },
   THANKS: {
@@ -246,8 +246,8 @@ const WORD_GESTURES: Record<string, WordGestureDef> = {
     description: 'Flat palm sweeps forward from chin toward listener',
     durationMs: 1050,
     frames: [
-      { right: makePose({ pos: [0, -0.05, -0.05], rot: [0.35, 0, 0], ...OPEN_FLAT }), left: REST_LEFT },
-      { right: makePose({ pos: [0, -0.35, 0.55], rot: [1.05, 0, 0], ...OPEN_FLAT }), left: REST_LEFT },
+      { right: makePose({ pos: [-0.25, -0.05, 0.05], rot: [0.25, 0.15, 0], ...OPEN_FLAT }), left: REST_LEFT },
+      { right: makePose({ pos: [-0.25, -0.32, 0.45], rot: [0.75, 0.15, 0], ...OPEN_FLAT }), left: REST_LEFT },
     ],
   },
   WELCOME: {
@@ -267,11 +267,11 @@ const WORD_GESTURES: Record<string, WordGestureDef> = {
   },
   YOU: {
     handsCount: 1,
-    description: 'Index finger points directly forward toward listener',
+    description: 'Index finger points cleanly forward toward listener',
     durationMs: 850,
     frames: [
-      { right: makePose({ pos: [-0.15, -0.35, 0.1], rot: [1.25, 0, 0], ...POINT_INDEX }), left: REST_LEFT },
-      { right: makePose({ pos: [-0.15, -0.35, 0.42], rot: [1.35, 0, 0], ...POINT_INDEX }), left: REST_LEFT },
+      { right: makePose({ pos: [-0.3, -0.3, 0.15], rot: [0.85, 0.25, 0], ...POINT_INDEX }), left: REST_LEFT },
+      { right: makePose({ pos: [-0.3, -0.3, 0.42], rot: [0.95, 0.25, 0], ...POINT_INDEX }), left: REST_LEFT },
     ],
   },
   YOUR: {

@@ -98,9 +98,10 @@ function buildGlovedHand(
   const mirrorSign = side === 'right' ? 1 : -1;
   const root = new THREE.Group();
 
-  // Wrist collar band directly at hand base
-  const wristBand = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.16, 20), cuffMat);
-  wristBand.position.set(0, -0.08, 0);
+  // Wrist collar band rotated to align cleanly from back wall into palm base
+  const wristBand = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.24, 0.16, 20), cuffMat);
+  wristBand.rotation.x = Math.PI * 0.35;
+  wristBand.position.set(0, -0.04, -0.06);
   root.add(wristBand);
 
   // Sculpted Gloved Palm
@@ -159,7 +160,6 @@ function buildGlovedHand(
 
     const dipGroup = new THREE.Group();
     dipGroup.position.set(0, lengths[1] + radii[1] * 0.45, 0);
-    // Distinct subtle accent on glove fingertips for high finger-pose readability
     dipGroup.add(createSeg(lengths[2], radii[2], gloveAccentMat));
     pipGroup.add(dipGroup);
 
@@ -177,17 +177,17 @@ function buildGlovedHand(
   const ring = makeFinger([0.1, 0.69, 0.0], -0.04, [0.29, 0.23, 0.17], [0.09, 0.08, 0.07]);
   const pinky = makeFinger([0.27, 0.63, 0.0], -0.12, [0.22, 0.17, 0.14], [0.08, 0.072, 0.064]);
 
-  // Background-anchored wrist pedestal + arm sleeve connecting mountPos -> hand wrist
-  const mountBase = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.12, 24), cuffMat);
-  mountBase.position.copy(mountPos);
-  scene.add(mountBase);
+  // Vertical Back-Wall Wrist Socket (mounted flat on the vertical back wall, facing +Z forward)
+  const wallSocket = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.12, 24), cuffMat);
+  wallSocket.rotation.x = Math.PI / 2;
+  wallSocket.position.copy(mountPos);
+  scene.add(wallSocket);
 
-  const mountGlow = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.022, 10, 28), gloveAccentMat);
-  mountGlow.rotation.x = Math.PI / 2;
-  mountGlow.position.set(mountPos.x, mountPos.y + 0.06, mountPos.z);
-  scene.add(mountGlow);
+  const wallRing = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.024, 10, 28), gloveAccentMat);
+  wallRing.position.set(mountPos.x, mountPos.y, mountPos.z + 0.06);
+  scene.add(wallRing);
 
-  const wristConnector = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1, 18), cuffMat);
+  const wristConnector = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.23, 1, 18), cuffMat);
   wristConnector.castShadow = true;
   scene.add(wristConnector);
 
@@ -239,8 +239,8 @@ function applyFKAndAnchorWrist(rig: GlovedHandRig, side: 'right' | 'left') {
   applyFinger(rig.ring, p.ring, -0.04);
   applyFinger(rig.pinky, p.pinky, -0.1);
 
-  // Connect anchored background pedestal directly to moving wrist joint
-  TMP_WRIST.set(p.pos[0], p.pos[1] - 0.08, p.pos[2]);
+  // Connect back-wall socket directly forward to wrist heel
+  TMP_WRIST.set(p.pos[0], p.pos[1] - 0.02, p.pos[2] - 0.06);
   TMP_VEC.subVectors(TMP_WRIST, rig.mountPos);
   const len = Math.max(0.05, TMP_VEC.length());
   TMP_MID.addVectors(rig.mountPos, TMP_WRIST).multiplyScalar(0.5);
@@ -285,6 +285,7 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     scene: THREE.Scene;
     bgLight: THREE.Color;
     bgDark: THREE.Color;
+    backWallMat: THREE.MeshStandardMaterial;
   } | null>(null);
 
   useEffect(() => {
@@ -315,9 +316,10 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     const bgDark = new THREE.Color(0x090f1d);
     scene.background = lightThemeRef.current ? bgLight : bgDark;
 
+    // Eye-level straight-on front camera facing the signing hands
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    camera.position.set(0, 0.1, 4.7);
-    camera.lookAt(0, -0.25, 0);
+    camera.position.set(0, 0.08, 4.4);
+    camera.lookAt(0, -0.05, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(width, height);
@@ -326,26 +328,38 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    scene.add(new THREE.AmbientLight(0xffffff, 0.78));
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.05);
-    keyLight.position.set(2.5, 5, 5);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.82));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.0);
+    keyLight.position.set(2.0, 3.5, 5.5);
     keyLight.castShadow = true;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 0.5);
-    fillLight.position.set(-4, 2, 3);
+    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 0.55);
+    fillLight.position.set(-4, 1.5, 4);
     scene.add(fillLight);
 
     const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.35);
-    rimLight.position.set(0, -2, -4);
+    rimLight.position.set(0, -2, 2);
     scene.add(rimLight);
 
-    // Anchored stage floor & back grid
-    const grid = new THREE.GridHelper(6, 12, 0x94a3b8, 0xcbd5e1);
-    grid.position.y = -1.45;
-    (grid.material as THREE.Material).opacity = 0.3;
-    (grid.material as THREE.Material).transparent = true;
-    scene.add(grid);
+    // Vertical studio back wall behind the hands (wrists attach to this wall!)
+    const backWallMat = new THREE.MeshStandardMaterial({
+      color: lightThemeRef.current ? 0xe2e8f0 : 0x111a2e,
+      roughness: 0.9,
+      metalness: 0.04,
+    });
+    const backWall = new THREE.Mesh(new THREE.PlaneGeometry(9, 6), backWallMat);
+    backWall.position.set(0, 0, -0.98);
+    backWall.receiveShadow = true;
+    scene.add(backWall);
+
+    // Subtle vertical studio grid on the back wall
+    const wallGrid = new THREE.GridHelper(6, 12, 0x94a3b8, 0xcbd5e1);
+    wallGrid.rotation.x = Math.PI / 2;
+    wallGrid.position.set(0, 0, -0.96);
+    (wallGrid.material as THREE.Material).opacity = 0.25;
+    (wallGrid.material as THREE.Material).transparent = true;
+    scene.add(wallGrid);
 
     // Distinct high-contrast matte ergonomic glove materials
     const rightGloveMat = new THREE.MeshStandardMaterial({
@@ -375,14 +389,14 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
       roughness: 0.65,
     });
 
-    // Two wrists permanently anchored to background pedestals
-    const rightMount = new THREE.Vector3(-0.88, -1.4, -0.32);
-    const leftMount = new THREE.Vector3(0.88, -1.4, -0.32);
+    // Two wrists mounted ON THE VERTICAL BACK WALL (z = -0.92), extending forward (+Z)
+    const rightMount = new THREE.Vector3(-0.88, -0.3, -0.92);
+    const leftMount = new THREE.Vector3(0.88, -0.3, -0.92);
 
     const rightHandRig = buildGlovedHand('right', scene, rightGloveMat, rightAccentMat, cuffMat, rightMount);
     const leftHandRig = buildGlovedHand('left', scene, leftGloveMat, leftAccentMat, cuffMat, leftMount);
 
-    sceneRefs.current = { scene, bgLight, bgDark };
+    sceneRefs.current = { scene, bgLight, bgDark, backWallMat };
 
     const resizeObs = new ResizeObserver(() => {
       if (!container) return;
@@ -441,6 +455,7 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     sceneRefs.current.scene.background = isLightTheme
       ? sceneRefs.current.bgLight
       : sceneRefs.current.bgDark;
+    sceneRefs.current.backWallMat.color.setHex(isLightTheme ? 0xe2e8f0 : 0x111a2e);
   }, [isLightTheme]);
 
   const activeStep = steps[activeStepIdx] || steps[0];
