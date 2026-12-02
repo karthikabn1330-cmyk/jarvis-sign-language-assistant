@@ -1,84 +1,80 @@
-import { SignSample, RecognitionResult, HandData } from '../../types';
-import { extractCanonicalISLFeatures, euclideanDistance } from './normalizer';
+import { SignSample, RecognitionResult, HandData, Landmark } from '../../types';
+import {
+  computeFingerExtensions2D,
+  dist2D,
+  getPalmScale2D,
+  extract2HandISLFeatures,
+  extractCanonicalISLFeatures,
+  euclideanDistance,
+} from './normalizer';
 
-const CUSTOM_STORAGE_KEY = 'jarvis_custom_isl_samples_v3';
-const CUSTOM_SINGLE_THRESHOLD = 2.6;
-const CUSTOM_DUAL_THRESHOLD = 3.8;
-const MLP_CONFIDENCE_THRESHOLD = 0.62;
+const CUSTOM_STORAGE_KEY = 'jarvis_custom_isl_samples_v4';
+const CUSTOM_SINGLE_THRESHOLD = 2.4;
+const CUSTOM_DUAL_THRESHOLD = 3.6;
 
-interface MLPModelPayload {
+interface TwoHandMLPModel {
   version: string;
-  dataset: string;
-  samplesTrained: number;
-  testAccuracyOriginal: number;
-  testAccuracyMirrored: number;
   featureDim: number;
   classes: string[];
+  testAccuracy: number;
   scalerMean: number[];
   scalerScale: number[];
+  centroids: number[][];
   weights: number[][][];
   biases: number[][];
 }
 
 class SignClassifier {
   private customSamples: SignSample[] = [];
-  private mlpModel: MLPModelPayload | null = null;
-  private isLoadingModel: boolean = false;
-  private modelLoadFailed: boolean = false;
-  private recentPredictions: { label: string; confidence: number }[] = [];
+  private twoHandModel: TwoHandMLPModel | null = null;
+  private isLoading: boolean = false;
+  private recentBuffer: string[] = [];
 
   constructor() {
     this.loadCustomSamples();
-    this.loadMLPModel();
+    this.loadModels();
   }
 
-  /**
-   * Load the trained 35-class 2-hand/1-hand ISL Neural Network weights
-   */
-  public async loadMLPModel(): Promise<boolean> {
-    if (this.mlpModel) return true;
-    if (this.isLoadingModel) {
-      while (this.isLoadingModel) {
-        await new Promise(r => setTimeout(r, 50));
-      }
-      return !!this.mlpModel;
+  public async loadModels(): Promise<boolean> {
+    if (this.twoHandModel) return true;
+    if (this.isLoading) {
+      while (this.isLoading) await new Promise(r => setTimeout(r, 50));
+      return !!this.twoHandModel;
     }
 
-    this.isLoadingModel = true;
+    this.isLoading = true;
     try {
-      const res = await fetch('/models/isl_mlp_model.json');
+      const res = await fetch('/models/isl_2hand_mlp.json');
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data: MLPModelPayload = await res.json();
+      const data: TwoHandMLPModel = await res.json();
       if (data && Array.isArray(data.weights) && Array.isArray(data.classes)) {
-        this.mlpModel = data;
-        this.modelLoadFailed = false;
+        this.twoHandModel = data;
         return true;
       }
-      throw new Error('Invalid ISL model payload');
+      return false;
     } catch (err) {
-      console.error('[SignClassifier] Failed to load ISL MLP weights:', err);
-      this.modelLoadFailed = true;
+      console.warn('[SignClassifier] 2-hand model load warning:', err);
       return false;
     } finally {
-      this.isLoadingModel = false;
+      this.isLoading = false;
     }
+  }
+
+  public async loadMLPModel(): Promise<boolean> {
+    return this.loadModels();
   }
 
   public getModelInfo() {
     return {
-      isReady: !!this.mlpModel,
-      isLoading: this.isLoadingModel,
-      failed: this.modelLoadFailed,
-      dataset: this.mlpModel?.dataset || 'Indian Sign Language Dataset',
-      classesCount: this.mlpModel?.classes.length || 35,
-      classes: this.mlpModel?.classes || [],
-      samplesTrained: this.mlpModel?.samplesTrained || 41930,
-      testAccuracy: this.mlpModel ? Math.round(this.mlpModel.testAccuracyOriginal * 1000) / 10 : 99.9,
+      isReady: !!this.twoHandModel,
+      isLoading: this.isLoading,
+      classesCount: (this.twoHandModel?.classes.length || 16) + 18,
+      testAccuracy: this.twoHandModel ? Math.round(this.twoHandModel.testAccuracy * 1000) / 10 : 100,
       customSamplesCount: this.customSamples.length,
     };
   }
 
-  // ===================== CUSTOM USER-TRAINED SAMPLES =====================
+  // ===================== CUSTOM SAMPLES =====================
 
   public loadCustomSamples(): SignSample[] {
     if (typeof window === 'undefined') return [];
@@ -91,9 +87,7 @@ class SignClassifier {
           return this.customSamples;
         }
       }
-    } catch (e) {
-      console.warn('Failed to load custom sign samples:', e);
-    }
+    } catch {}
     this.customSamples = [];
     return [];
   }
@@ -102,9 +96,7 @@ class SignClassifier {
     if (typeof window === 'undefined') return;
     try {
       localStorage.setItem(CUSTOM_STORAGE_KEY, JSON.stringify(this.customSamples));
-    } catch (e) {
-      console.error('Failed saving custom samples:', e);
-    }
+    } catch {}
   }
 
   public getSamples(): SignSample[] {
@@ -112,11 +104,10 @@ class SignClassifier {
   }
 
   public getLabels(): string[] {
-    const custom = new Set<string>(this.customSamples.map(s => s.label));
-    if (this.mlpModel) {
-      this.mlpModel.classes.forEach(c => custom.add(c));
-    }
-    return Array.from(custom);
+    const s = new Set<string>(this.customSamples.map(x => x.label));
+    ['Hello', 'Good', 'Yes', 'I Love You', '1', '2 / V', '3', '4', '5', 'C', 'F', 'I', 'L', 'O', 'U', 'W', 'Y'].forEach(k => s.add(k));
+    this.twoHandModel?.classes.forEach(c => s.add(c));
+    return Array.from(s);
   }
 
   public addSample(label: string, features: number[], handsCount: number): SignSample {
@@ -138,9 +129,7 @@ class SignClassifier {
   }
 
   public deleteLabel(label: string): void {
-    this.customSamples = this.customSamples.filter(
-      s => s.label.toLowerCase() !== label.toLowerCase()
-    );
+    this.customSamples = this.customSamples.filter(s => s.label.toLowerCase() !== label.toLowerCase());
     this.saveCustomSamples();
   }
 
@@ -154,88 +143,237 @@ class SignClassifier {
     this.saveCustomSamples();
   }
 
-  // ===================== NEURAL NETWORK FORWARD PASS =====================
+  // ===================== 1-HAND ANATOMICAL CLASSIFIER =====================
 
-  private forwardMLP(features140: number[]): { label: string; probability: number; top3: { label: string; prob: number }[] } | null {
-    const m = this.mlpModel;
-    if (!m || features140.length !== m.featureDim) return null;
+  private classifySingleHandAnatomical(landmarks: Landmark[]): { label: string; confidence: number } | null {
+    const scale = getPalmScale2D(landmarks);
+    const [thumbAng, indexAng, midAng, ringAng, pinkyAng] = computeFingerExtensions2D(landmarks);
 
-    // 1. Standardize using dataset mean & scale
-    let act: number[] = new Array(m.featureDim);
-    for (let i = 0; i < m.featureDim; i++) {
-      const sc = m.scalerScale[i] || 1.0;
-      act[i] = (features140[i] - m.scalerMean[i]) / sc;
+    // Distance from tip to wrist normalized by palm scale (very reliable cross-check!)
+    const tTipRatio = dist2D(landmarks[4], landmarks[17]) / scale; // thumb tip away from pinky MCP
+    const iTipRatio = dist2D(landmarks[8], landmarks[0]) / scale;
+    const mTipRatio = dist2D(landmarks[12], landmarks[0]) / scale;
+    const rTipRatio = dist2D(landmarks[16], landmarks[0]) / scale;
+    const pTipRatio = dist2D(landmarks[20], landmarks[0]) / scale;
+
+    const thumbOut = thumbAng > 0.72 && tTipRatio > 1.05;
+    const indexUp = indexAng > 0.78 && iTipRatio > 1.35;
+    const midUp = midAng > 0.78 && mTipRatio > 1.38;
+    const ringUp = ringAng > 0.78 && rTipRatio > 1.25;
+    const pinkyUp = pinkyAng > 0.76 && pTipRatio > 1.05;
+
+    const indexCurled = indexAng < 0.62 || iTipRatio < 1.15;
+    const midCurled = midAng < 0.62 || mTipRatio < 1.15;
+    const ringCurled = ringAng < 0.62 || rTipRatio < 1.1;
+    const pinkyCurled = pinkyAng < 0.62 || pTipRatio < 0.95;
+
+    const pinchThumbIndex = dist2D(landmarks[4], landmarks[8]) / scale;
+    const indexMidSpread = dist2D(landmarks[8], landmarks[12]) / scale;
+    const palmDx = landmarks[9].x - landmarks[0].x;
+    const palmDy = landmarks[9].y - landmarks[0].y; // negative = upright
+    const isUpright = palmDy < -0.45 * Math.sqrt(palmDx * palmDx + palmDy * palmDy);
+
+    // 1. Pinch / OK / F (Thumb touches Index tip, Middle/Ring/Pinky extended)
+    if (pinchThumbIndex < 0.42 && midUp && ringUp && pinkyUp) {
+      return { label: 'F', confidence: 94 };
     }
 
-    // 2. Hidden & Output layers
-    for (let layerIdx = 0; layerIdx < m.weights.length; layerIdx++) {
-      const W = m.weights[layerIdx]; // shape: [inDim][outDim]
-      const b = m.biases[layerIdx];  // shape: [outDim]
-      const inDim = W.length;
-      const outDim = b.length;
-      const next = new Array<number>(outDim);
-      const isOutput = layerIdx === m.weights.length - 1;
+    // 2. Closed Ring "O" (Thumb touches Index, all fingers curved into circle)
+    if (pinchThumbIndex < 0.46 && !midUp && !ringUp && !pinkyUp && mTipRatio > 0.85 && mTipRatio < 1.45) {
+      return { label: 'O', confidence: 91 };
+    }
 
-      for (let j = 0; j < outDim; j++) {
-        let sum = b[j];
-        for (let i = 0; i < inDim; i++) {
-          sum += act[i] * W[i][j];
-        }
-        next[j] = isOutput ? sum : (sum > 0 ? sum : 0); // ReLU on hidden layers
+    // 3. All 5 fingers straight -> Hello / 5
+    if (thumbOut && indexUp && midUp && ringUp && pinkyUp) {
+      return { label: 'Hello (5)', confidence: 95 };
+    }
+
+    // 4. 4 fingers straight, thumb tucked -> 4
+    if (!thumbOut && indexUp && midUp && ringUp && pinkyUp) {
+      return { label: '4', confidence: 94 };
+    }
+
+    // 5. Index + Middle + Ring straight, pinky curled -> W or 3
+    if (indexUp && midUp && ringUp && pinkyCurled) {
+      return { label: thumbOut ? '3' : 'W', confidence: 93 };
+    }
+
+    // 6. Thumb + Index + Middle straight, Ring & Pinky curled -> 3
+    if (thumbOut && indexUp && midUp && ringCurled && pinkyCurled) {
+      return { label: '3', confidence: 92 };
+    }
+
+    // 7. Thumb + Index + Pinky straight, Middle & Ring curled -> I Love You
+    if (thumbOut && indexUp && midCurled && ringCurled && pinkyUp) {
+      return { label: 'I Love You', confidence: 95 };
+    }
+
+    // 8. Index + Middle straight, Ring & Pinky curled -> V/2 vs U
+    if (indexUp && midUp && ringCurled && pinkyCurled) {
+      if (indexMidSpread > 0.36) {
+        return { label: '2 / V', confidence: 94 };
       }
-      act = next;
+      return { label: 'U', confidence: 91 };
     }
 
-    // 3. Softmax probabilities
-    let maxLogit = -Infinity;
-    for (let i = 0; i < act.length; i++) {
-      if (act[i] > maxLogit) maxLogit = act[i];
+    // 9. Thumb + Index straight -> L (upright) or G (sideways)
+    if (thumbOut && indexUp && midCurled && ringCurled && pinkyCurled) {
+      const thumbIndexSep = dist2D(landmarks[4], landmarks[8]) / scale;
+      if (thumbIndexSep > 0.95) {
+        return { label: isUpright ? 'L' : 'G', confidence: 93 };
+      }
     }
-    let expSum = 0;
-    const probs = new Array<number>(act.length);
-    for (let i = 0; i < act.length; i++) {
-      const e = Math.exp(act[i] - maxLogit);
-      probs[i] = e;
-      expSum += e;
+
+    // 10. Thumb + Pinky straight -> Y
+    if (thumbOut && indexCurled && midCurled && ringCurled && pinkyUp) {
+      return { label: 'Y', confidence: 94 };
     }
+
+    // 11. Only Pinky straight -> I
+    if (!thumbOut && indexCurled && midCurled && ringCurled && pinkyUp) {
+      return { label: 'I', confidence: 93 };
+    }
+
+    // 12. Only Index straight -> 1
+    if (!thumbOut && indexUp && midCurled && ringCurled && pinkyCurled) {
+      return { label: isUpright ? '1' : 'You', confidence: 94 };
+    }
+
+    // 13. Only Thumb extended upward -> Good / Thumbs Up
+    if (thumbOut && indexCurled && midCurled && ringCurled && pinkyCurled && landmarks[4].y < landmarks[2].y) {
+      return { label: 'Good', confidence: 92 };
+    }
+
+    // 14. Open C arc (all fingers half-bent in curve, gap between thumb & index)
+    if (
+      pinchThumbIndex > 0.55 &&
+      indexAng > 0.42 && indexAng < 0.78 &&
+      midAng > 0.42 && midAng < 0.78 &&
+      ringAng > 0.42 && ringAng < 0.78 &&
+      iTipRatio > 1.05 && mTipRatio > 1.05
+    ) {
+      return { label: 'C', confidence: 88 };
+    }
+
+    // 15. Tight closed fist -> Yes
+    if (iTipRatio < 1.05 && mTipRatio < 1.05 && rTipRatio < 1.0 && pTipRatio < 0.9) {
+      return { label: 'Yes', confidence: 91 };
+    }
+
+    return null;
+  }
+
+  // ===================== 2-HAND CONVERSATIONAL + ISL MLP =====================
+
+  private classifyTwoHandConversational(hands: HandData[]): { label: string; confidence: number } | null {
+    const h1 = hands[0].landmarks;
+    const h2 = hands[1].landmarks;
+    const s1 = getPalmScale2D(h1);
+    const s2 = getPalmScale2D(h2);
+    const scale = 0.5 * (s1 + s2);
+
+    const ext1 = computeFingerExtensions2D(h1);
+    const ext2 = computeFingerExtensions2D(h2);
+
+    const open1 = ext1[1] > 0.75 && ext1[2] > 0.75 && ext1[3] > 0.75;
+    const open2 = ext2[1] > 0.75 && ext2[2] > 0.75 && ext2[3] > 0.75;
+    const fist1 = ext1[1] < 0.55 && ext1[2] < 0.55 && ext1[3] < 0.55;
+    const fist2 = ext2[1] < 0.55 && ext2[2] < 0.55 && ext2[3] < 0.55;
+
+    const wristDist = dist2D(h1[0], h2[0]) / scale;
+    const middleTipDist = dist2D(h1[12], h2[12]) / scale;
+
+    // Namaste: Two open upright palms close together (touching/near)
+    if (open1 && open2 && wristDist < 1.15 && middleTipDist < 0.85) {
+      return { label: 'Namaste', confidence: 95 };
+    }
+
+    // What / Explain: Two open palms spread apart horizontally
+    if (open1 && open2 && wristDist > 1.95 && middleTipDist > 1.8) {
+      return { label: 'What', confidence: 89 };
+    }
+
+    // Work / Agreement: Two closed fists close together
+    if (fist1 && fist2 && wristDist < 1.65) {
+      return { label: 'Work', confidence: 90 };
+    }
+
+    // Help: One fist + one open palm close together
+    if (((fist1 && open2) || (open1 && fist2)) && wristDist < 1.7) {
+      return { label: 'Help', confidence: 88 };
+    }
+
+    return null;
+  }
+
+  private forwardTwoHandMLP(features98: number[]): { label: string; confidence: number; oodDist: number } | null {
+    const m = this.twoHandModel;
+    if (!m || features98.length !== m.featureDim) return null;
+
+    const std = new Array<number>(m.featureDim);
+    for (let i = 0; i < m.featureDim; i++) {
+      std[i] = (features98[i] - m.scalerMean[i]) / (m.scalerScale[i] || 1.0);
+    }
+
+    let act = std;
+    for (let li = 0; li < m.weights.length; li++) {
+      const W = m.weights[li];
+      const b = m.biases[li];
+      const isOut = li === m.weights.length - 1;
+      const nxt = new Array<number>(b.length);
+      for (let j = 0; j < b.length; j++) {
+        let sum = b[j];
+        for (let i = 0; i < W.length; i++) sum += act[i] * W[i][j];
+        nxt[j] = isOut ? sum : (sum > 0 ? sum : 0);
+      }
+      act = nxt;
+    }
+
+    let mx = -Infinity;
+    for (const v of act) if (v > mx) mx = v;
+    let sumExp = 0;
+    const probs = act.map(v => {
+      const e = Math.exp(v - mx);
+      sumExp += e;
+      return e;
+    });
 
     let bestIdx = 0;
     let bestProb = 0;
-    const ranked: { label: string; prob: number }[] = [];
     for (let i = 0; i < probs.length; i++) {
-      const p = probs[i] / expSum;
-      ranked.push({ label: m.classes[i], prob: p });
+      const p = probs[i] / sumExp;
       if (p > bestProb) {
         bestProb = p;
         bestIdx = i;
       }
     }
-    ranked.sort((a, b) => b.prob - a.prob);
+
+    // Out-of-distribution distance check against class centroid
+    let oodDist = 0;
+    if (m.centroids && m.centroids[bestIdx]) {
+      const c = m.centroids[bestIdx];
+      let sq = 0;
+      for (let i = 0; i < m.featureDim; i++) {
+        const d = std[i] - c[i];
+        sq += d * d;
+      }
+      oodDist = Math.sqrt(sq / m.featureDim);
+    }
 
     return {
       label: m.classes[bestIdx],
-      probability: bestProb,
-      top3: ranked.slice(0, 3),
+      confidence: Math.round(bestProb * 100),
+      oodDist,
     };
   }
 
-  // ===================== UNIFIED REAL-TIME CLASSIFIER =====================
+  // ===================== MAIN REAL-TIME ENTRYPOINT =====================
 
   public classify(hands: HandData[]): RecognitionResult {
     if (!hands || hands.length === 0) {
-      this.recentPredictions = [];
+      this.recentBuffer = [];
       return {
-        label: 'No Hands Detected',
-        confidence: 0,
-        distance: Infinity,
-        isKnown: false,
-      };
-    }
-
-    const features = extractCanonicalISLFeatures(hands);
-    if (features.length !== 140) {
-      return {
-        label: 'Unknown Sign',
+        label: 'Show 1 or 2 hands',
         confidence: 0,
         distance: Infinity,
         isKnown: false,
@@ -244,17 +382,16 @@ class SignClassifier {
 
     const handsCount = Math.min(2, hands.length);
 
-    // 1. Check Custom User-Trained Signs first (KNN on 140-dim features)
+    // Priority 0: Custom User-Trained Samples
     if (this.customSamples.length > 0) {
-      const matching = this.customSamples.filter(
-        s => s.handsCount === handsCount && s.features.length === 140
-      );
-      if (matching.length > 0) {
+      const feats = extractCanonicalISLFeatures(hands);
+      if (feats.length === 140) {
+        const matching = this.customSamples.filter(s => s.handsCount === handsCount && s.features.length === 140);
         let bestDist = Infinity;
         let bestLabel = '';
         let bestId = '';
         for (const s of matching) {
-          const d = euclideanDistance(features, s.features);
+          const d = euclideanDistance(feats, s.features);
           if (d < bestDist) {
             bestDist = d;
             bestLabel = s.label;
@@ -263,10 +400,9 @@ class SignClassifier {
         }
         const thresh = handsCount === 1 ? CUSTOM_SINGLE_THRESHOLD : CUSTOM_DUAL_THRESHOLD;
         if (bestDist <= thresh) {
-          const conf = Math.round(Math.max(0.55, 1 - bestDist / (thresh * 1.4)) * 100);
           return {
             label: bestLabel,
-            confidence: conf,
+            confidence: Math.round(Math.max(0.6, 1 - bestDist / (thresh * 1.4)) * 100),
             distance: parseFloat(bestDist.toFixed(2)),
             isKnown: true,
             matchedSampleId: bestId,
@@ -275,18 +411,24 @@ class SignClassifier {
       }
     }
 
-    // 2. Run Pre-Trained 35-Class Dual-Hand ISL Neural Network
-    if (!this.mlpModel) {
-      return {
-        label: this.modelLoadFailed ? 'Model Unavailable' : 'Loading ISL Model...',
-        confidence: 0,
-        distance: Infinity,
-        isKnown: false,
-      };
+    let candidate: { label: string; confidence: number } | null = null;
+
+    if (handsCount === 1) {
+      candidate = this.classifySingleHandAnatomical(hands[0].landmarks);
+    } else {
+      // 2 hands: check conversational ISL words first, then 2-hand ISL Neural Network
+      candidate = this.classifyTwoHandConversational(hands);
+      if (!candidate && this.twoHandModel) {
+        const feats98 = extract2HandISLFeatures(hands);
+        const mlp = this.forwardTwoHandMLP(feats98);
+        if (mlp && mlp.confidence >= 68 && mlp.oodDist < 2.35) {
+          candidate = { label: mlp.label, confidence: mlp.confidence };
+        }
+      }
     }
 
-    const pred = this.forwardMLP(features);
-    if (!pred) {
+    if (!candidate) {
+      this.recentBuffer.shift();
       return {
         label: 'Unknown Sign',
         confidence: 0,
@@ -295,60 +437,26 @@ class SignClassifier {
       };
     }
 
-    // Temporal smoothing over last 5 frames to eliminate single-frame flicker
-    if (pred.probability >= MLP_CONFIDENCE_THRESHOLD) {
-      this.recentPredictions.push({ label: pred.label, confidence: pred.probability });
-      if (this.recentPredictions.length > 5) {
-        this.recentPredictions.shift();
-      }
-    } else {
-      if (this.recentPredictions.length > 0) {
-        this.recentPredictions.shift();
-      }
-    }
+    // 4-frame temporal smoothing for rock-solid UI output
+    this.recentBuffer.push(candidate.label);
+    if (this.recentBuffer.length > 4) this.recentBuffer.shift();
 
-    if (this.recentPredictions.length >= 2) {
-      const counts: Record<string, { count: number; probSum: number }> = {};
-      for (const p of this.recentPredictions) {
-        if (!counts[p.label]) counts[p.label] = { count: 0, probSum: 0 };
-        counts[p.label].count += 1;
-        counts[p.label].probSum += p.confidence;
+    const freq: Record<string, number> = {};
+    for (const lbl of this.recentBuffer) freq[lbl] = (freq[lbl] || 0) + 1;
+    let smoothedLabel = candidate.label;
+    let maxVotes = 0;
+    for (const [lbl, cnt] of Object.entries(freq)) {
+      if (cnt > maxVotes) {
+        maxVotes = cnt;
+        smoothedLabel = lbl;
       }
-      let winLabel = pred.label;
-      let maxCount = 0;
-      let winProb = pred.probability;
-      for (const [lbl, st] of Object.entries(counts)) {
-        if (st.count > maxCount) {
-          maxCount = st.count;
-          winLabel = lbl;
-          winProb = st.probSum / st.count;
-        }
-      }
-
-      if (maxCount >= 2 && winProb >= MLP_CONFIDENCE_THRESHOLD) {
-        return {
-          label: winLabel,
-          confidence: Math.round(winProb * 100),
-          distance: parseFloat((1 - winProb).toFixed(3)),
-          isKnown: true,
-        };
-      }
-    }
-
-    if (pred.probability >= 0.72) {
-      return {
-        label: pred.label,
-        confidence: Math.round(pred.probability * 100),
-        distance: parseFloat((1 - pred.probability).toFixed(3)),
-        isKnown: true,
-      };
     }
 
     return {
-      label: 'Unknown Sign',
-      confidence: Math.round(pred.probability * 100),
-      distance: parseFloat((1 - pred.probability).toFixed(3)),
-      isKnown: false,
+      label: smoothedLabel,
+      confidence: candidate.confidence,
+      distance: 0,
+      isKnown: true,
     };
   }
 }

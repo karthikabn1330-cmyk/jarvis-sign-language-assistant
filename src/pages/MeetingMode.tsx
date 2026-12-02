@@ -14,7 +14,7 @@ import {
 import { CameraHandTracker } from '../components/CameraHandTracker';
 import { SignAvatar3D } from '../components/SignAvatar3D';
 import { signClassifier } from '../modules/signRecognition/classifier';
-import { speechService } from '../services/speechService';
+import { speechService, ContinuousSpeechSession } from '../services/speechService';
 import { translationService, SUPPORTED_LANGUAGES, TranslationOutput } from '../services/translationService';
 import { HandDetectionResult, ConversationMessage } from '../types';
 
@@ -29,7 +29,7 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
   onAddMessage,
   onClearMessages,
 }) => {
-  // ================= SIGN LANGUAGE -> AUDIO & SUBTITLES STATE =================
+  // ================= SIGN LANGUAGE -> AUDIO & SUBTITLES =================
   const [currentRecognition, setCurrentRecognition] = useState<{
     label: string;
     confidence: number;
@@ -46,45 +46,63 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
   const stableFramesRef = useRef<number>(0);
   const lastCommittedRef = useRef<{ label: string; time: number }>({ label: '', time: 0 });
 
-  // ================= SPOKEN VOICE -> 3D SIGN & SUBTITLES STATE =================
+  // ================= SPOKEN VOICE -> 3D SIGN & SUBTITLES =================
   const [sourceLanguage, setSourceLanguage] = useState<string>('ta-IN');
   const [targetLanguage, setTargetLanguage] = useState<string>('en-IN');
   const [isMicListening, setIsMicListening] = useState<boolean>(false);
   const [autoSpeakVoice, setAutoSpeakVoice] = useState<boolean>(false);
   const [liveRawTranscript, setLiveRawTranscript] = useState<string>('');
   const [liveTranslation, setLiveTranslation] = useState<TranslationOutput | null>(null);
-  const [activeSignPhrase, setActiveSignPhrase] = useState<string>('Good morning');
+  const [activeSignPhrase, setActiveSignPhrase] = useState<string>('What are you doing?');
   const [manualInputText, setManualInputText] = useState<string>('');
   const [speechError, setSpeechError] = useState<string | null>(null);
 
-  const recognizerRef = useRef<any>(null);
-  const shouldListenRef = useRef<boolean>(false);
+  const sessionRef = useRef<ContinuousSpeechSession | null>(null);
   const interimDebounceRef = useRef<number | null>(null);
+  const sourceLangRef = useRef(sourceLanguage);
+  sourceLangRef.current = sourceLanguage;
   const targetLangRef = useRef(targetLanguage);
   targetLangRef.current = targetLanguage;
   const autoSpeakVoiceRef = useRef(autoSpeakVoice);
   autoSpeakVoiceRef.current = autoSpeakVoice;
 
-  // Ensure ISL Neural Network model is loaded
   useEffect(() => {
-    signClassifier.loadMLPModel();
+    signClassifier.loadModels();
     return () => {
-      shouldListenRef.current = false;
-      try {
-        recognizerRef.current?.stop();
-      } catch {}
+      sessionRef.current?.stop();
+      sessionRef.current = null;
       if (interimDebounceRef.current) clearTimeout(interimDebounceRef.current);
     };
   }, []);
 
-  // 1. Live Hand Recognition Handler
+  const commitDetectedSign = useCallback((label: string) => {
+    const now = Date.now();
+    if (lastCommittedRef.current.label === label && now - lastCommittedRef.current.time < 2000) {
+      return;
+    }
+    lastCommittedRef.current = { label, time: now };
+
+    setSignSentence(prev => {
+      if (label.length === 1) return prev + label;
+      return prev ? `${prev} ${label}` : label;
+    });
+
+    if (autoSpeakSign) {
+      speechService.speak(label, { lang: 'en-IN' });
+    }
+
+    onAddMessage({
+      sender: 'client',
+      senderName: 'Sign Language',
+      text: label,
+      signLabel: label,
+      isSpoken: autoSpeakSign,
+    });
+  }, [autoSpeakSign, onAddMessage]);
+
   const handleHandsDetected = (detection: HandDetectionResult) => {
     if (detection.hands.length === 0) {
-      setCurrentRecognition({
-        label: 'Show 1 or 2 hands',
-        confidence: 0,
-        isKnown: false,
-      });
+      setCurrentRecognition({ label: 'Show 1 or 2 hands', confidence: 0, isKnown: false });
       stableFramesRef.current = 0;
       lastCandidateRef.current = '';
       return;
@@ -100,8 +118,7 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
     if (result.isKnown && result.label !== 'Unknown Sign' && !result.label.startsWith('Loading')) {
       if (lastCandidateRef.current === result.label) {
         stableFramesRef.current += 1;
-        // Require ~10 stable frames (~350ms) before committing to subtitle & audio
-        if (stableFramesRef.current === 10) {
+        if (stableFramesRef.current === 8) {
           commitDetectedSign(result.label);
         }
       } else {
@@ -113,56 +130,26 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
     }
   };
 
-  const commitDetectedSign = (label: string) => {
-    const now = Date.now();
-    // Prevent rapid double-trigger of same sign within 2 seconds
-    if (lastCommittedRef.current.label === label && now - lastCommittedRef.current.time < 2000) {
-      return;
-    }
-    lastCommittedRef.current = { label, time: now };
-
-    setSignSentence(prev => {
-      // Single letters/digits append smoothly; words append with space
-      if (label.length === 1) {
-        return prev + label;
-      }
-      return prev ? `${prev} ${label}` : label;
-    });
-
-    if (autoSpeakSign) {
-      speechService.speak(label, { lang: 'en-IN' });
-    }
-
-    onAddMessage({
-      sender: 'client',
-      senderName: 'Sign Language',
-      text: label,
-      signLabel: label,
-      isSpoken: autoSpeakSign,
-    });
-  };
-
   const speakSignSubtitle = () => {
     if (!signSentence.trim()) return;
     speechService.speak(signSentence.trim(), { lang: 'en-IN' }, true);
   };
 
-  // 2. Live Speech Recognition with Immediate Interim Display & Auto-Restart
-  const startSpeechEngine = useCallback((srcLang: string) => {
-    if (recognizerRef.current) {
-      try {
-        recognizerRef.current.stop();
-      } catch {}
+  const toggleMicListening = () => {
+    setSpeechError(null);
+    if (isMicListening && sessionRef.current) {
+      sessionRef.current.stop();
+      sessionRef.current = null;
+      setIsMicListening(false);
+      return;
     }
 
-    const rec = speechService.createRecognizer(
-      async (transcript, isFinal) => {
-        // Immediate 0ms transcript display
+    const session = speechService.startContinuousSession(sourceLanguage, {
+      onResult: async (transcript, isFinal) => {
         setLiveRawTranscript(transcript);
-
         if (isFinal) {
           if (interimDebounceRef.current) clearTimeout(interimDebounceRef.current);
-          const out = await translationService.translate(transcript, srcLang, targetLangRef.current);
+          const out = await translationService.translate(transcript, sourceLangRef.current, targetLangRef.current);
           setLiveTranslation(out);
           setActiveSignPhrase(out.englishMeaning || out.translatedText);
 
@@ -178,67 +165,34 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
               : out.translatedText,
           });
         } else {
-          // Light debounce during interim speech for fast live preview
           if (interimDebounceRef.current) clearTimeout(interimDebounceRef.current);
           interimDebounceRef.current = window.setTimeout(async () => {
-            const out = await translationService.translate(transcript, srcLang, targetLangRef.current);
+            const out = await translationService.translate(transcript, sourceLangRef.current, targetLangRef.current);
             setLiveTranslation(out);
           }, 260);
         }
       },
-      (error) => {
-        if (error.includes('denied') || error.includes('supported')) {
-          setSpeechError(error);
-          setIsMicListening(false);
-          shouldListenRef.current = false;
-        }
+      onError: (err) => {
+        setSpeechError(err);
+        setIsMicListening(false);
+        sessionRef.current = null;
       },
-      (listening) => {
+      onStateChange: (listening) => {
         setIsMicListening(listening);
-        if (!listening && shouldListenRef.current) {
-          setTimeout(() => {
-            if (shouldListenRef.current) {
-              try {
-                recognizerRef.current?.start();
-              } catch {}
-            }
-          }, 250);
-        }
       },
-      srcLang
-    );
+    });
 
-    if (rec) {
-      recognizerRef.current = rec;
-      try {
-        rec.start();
-        shouldListenRef.current = true;
-        setIsMicListening(true);
-        setSpeechError(null);
-      } catch (err: any) {
-        setSpeechError('Microphone busy: ' + (err?.message || 'Unable to start'));
-      }
-    }
-  }, [onAddMessage]);
-
-  const toggleMicListening = () => {
-    if (isMicListening || shouldListenRef.current) {
-      shouldListenRef.current = false;
-      try {
-        recognizerRef.current?.stop();
-      } catch {}
-      setIsMicListening(false);
-    } else {
-      shouldListenRef.current = true;
-      startSpeechEngine(sourceLanguage);
+    if (session) {
+      sessionRef.current = session;
     }
   };
 
-  useEffect(() => {
-    if (shouldListenRef.current) {
-      startSpeechEngine(sourceLanguage);
+  const handleSourceLanguageChange = (langCode: string) => {
+    setSourceLanguage(langCode);
+    if (sessionRef.current) {
+      sessionRef.current.changeLanguage(langCode);
     }
-  }, [sourceLanguage, startSpeechEngine]);
+  };
 
   const handleManualTextSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -266,7 +220,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
-      {/* Clean Page Title */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800/80 pb-4">
         <div>
           <h2 className="text-2xl font-bold text-white tracking-tight">
@@ -286,7 +239,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
         </button>
       </div>
 
-      {/* Main Two-Panel Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* ================= LEFT: SIGN LANGUAGE -> TEXT & AUDIO ================= */}
         <div className="space-y-4 rounded-2xl bg-[#090f1d] border border-slate-800 p-5 flex flex-col justify-between">
@@ -303,7 +255,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                     ? 'bg-emerald-950/70 border-emerald-500/40 text-emerald-300'
                     : 'bg-slate-900 border-slate-700 text-slate-400'
                 }`}
-                title="Toggle automatic voice output for signs"
               >
                 {autoSpeakSign ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
                 <span>{autoSpeakSign ? 'Audio On' : 'Text Only'}</span>
@@ -317,7 +268,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
               autoStart={true}
             />
 
-            {/* Live Recognized Sign Readout */}
             <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
               <div className="flex items-center justify-between">
                 <div>
@@ -334,7 +284,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                 )}
               </div>
 
-              {/* Live Subtitle Builder Strip */}
               <div className="pt-3 border-t border-slate-800 space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-400">
                   <span>Live Sign Subtitle:</span>
@@ -342,7 +291,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                     <button
                       onClick={() => setSignSentence(p => (p ? p + ' ' : ''))}
                       className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] flex items-center gap-1 cursor-pointer"
-                      title="Insert space"
                     >
                       <Space className="w-3 h-3" />
                       <span>Space</span>
@@ -350,7 +298,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                     <button
                       onClick={() => setSignSentence(p => p.slice(0, -1))}
                       className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
-                      title="Backspace"
                     >
                       <Delete className="w-3 h-3" />
                     </button>
@@ -364,7 +311,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                       onClick={speakSignSubtitle}
                       disabled={!signSentence.trim()}
                       className="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-600 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
-                      title="Speak entire subtitle"
                     >
                       <Volume2 className="w-3 h-3" />
                       <span>Speak</span>
@@ -396,9 +342,8 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                 <Languages className="w-3.5 h-3.5 text-cyan-400" />
                 <select
                   value={sourceLanguage}
-                  onChange={(e) => setSourceLanguage(e.target.value)}
+                  onChange={(e) => handleSourceLanguageChange(e.target.value)}
                   className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-cyan-400 cursor-pointer"
-                  title="Speak in this language"
                 >
                   {SUPPORTED_LANGUAGES.map(l => (
                     <option key={l.code} value={l.code}>
@@ -411,7 +356,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                   value={targetLanguage}
                   onChange={(e) => setTargetLanguage(e.target.value)}
                   className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-xs text-slate-200 focus:outline-none focus:border-cyan-400 cursor-pointer"
-                  title="Translate text to this language"
                 >
                   {SUPPORTED_LANGUAGES.map(l => (
                     <option key={l.code} value={l.code}>
@@ -422,7 +366,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
               </div>
             </div>
 
-            {/* 3D Sign Language Simulation Video with Subtitles */}
             <SignAvatar3D
               text={activeSignPhrase}
               subtitleOriginal={liveTranslation?.originalText}
@@ -431,14 +374,13 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
               autoPlay={true}
             />
 
-            {/* Voice Input, Live Transcription & Speaker Control */}
             <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   onClick={toggleMicListening}
                   className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
                     isMicListening
-                      ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse'
+                      ? 'bg-rose-600 hover:bg-rose-500 text-white'
                       : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
                   }`}
                 >
@@ -463,7 +405,6 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                 <div className="text-xs text-rose-400">{speechError}</div>
               )}
 
-              {/* Live Transcript + English Alphabets Underneath */}
               {(liveRawTranscript || liveTranslation) && (
                 <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 space-y-2">
                   <div>
@@ -512,11 +453,10 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                 </div>
               )}
 
-              {/* Type Fallback */}
               <form onSubmit={handleManualTextSubmit} className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="Or type any sentence (e.g. Good morning, What are you doing?, வணக்கம்)..."
+                  placeholder="Or type any sentence (e.g. What kind of job you do?, Why this project is important?)..."
                   value={manualInputText}
                   onChange={(e) => setManualInputText(e.target.value)}
                   className="flex-1 bg-slate-950 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-cyan-500"
@@ -535,7 +475,7 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
         </div>
       </div>
 
-      {/* Bottom: Simple Dialogue Transcript */}
+      {/* Bottom Transcript */}
       <div className="rounded-2xl bg-[#090f1d] border border-slate-800 p-5">
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">

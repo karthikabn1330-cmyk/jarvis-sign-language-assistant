@@ -1,12 +1,11 @@
 import React, { useEffect, useRef, useState, useMemo } from 'react';
 import * as THREE from 'three';
-import { Play, Pause, RotateCcw, Sun, Moon, Sparkles, Hand } from 'lucide-react';
+import { Play, Pause, RotateCcw, Sun, Moon, Hand } from 'lucide-react';
 import {
-  buildSignSequence,
-  REST_HAND_LEFT,
-  REST_HAND_RIGHT,
-  SignAnimationStep,
-  Vec3,
+  buildSignPlan,
+  HandFKPose,
+  REST_LEFT,
+  REST_RIGHT,
 } from '../modules/signSimulation/signSequenceBuilder';
 
 interface SignAvatar3DProps {
@@ -17,122 +16,205 @@ interface SignAvatar3DProps {
   autoPlay?: boolean;
 }
 
-// Standard 20 skeletal segments for a 21-point hand
-const BONE_PAIRS: [number, number][] = [
-  [0, 1], [1, 2], [2, 3], [3, 4],       // Thumb
-  [0, 5], [5, 6], [6, 7], [7, 8],       // Index
-  [0, 9], [9, 10], [10, 11], [11, 12],  // Middle
-  [0, 13], [13, 14], [14, 15], [15, 16],// Ring
-  [0, 17], [17, 18], [18, 19], [19, 20],// Pinky
-  [5, 9], [9, 13], [13, 17],            // Palm knuckles bridge
-];
-
-// Palm triangle fan indices (using landmarks 0, 1, 5, 9, 13, 17)
-const PALM_TRIANGLES = [
-  0, 1, 5,
-  0, 5, 9,
-  0, 9, 13,
-  0, 13, 17,
-];
-
-interface HandRig {
-  group: THREE.Group;
-  joints: THREE.Mesh[];
-  bones: { mesh: THREE.Mesh; pair: [number, number]; radius: number }[];
-  palmGeo: THREE.BufferGeometry;
-  palmMesh: THREE.Mesh;
-  currentPts: THREE.Vector3[];
-  targetPts: THREE.Vector3[];
+interface FingerRig {
+  root: THREE.Group;    // Knuckle (MCP) pivot
+  pipGroup: THREE.Group;// Middle joint (PIP) pivot
+  dipGroup: THREE.Group;// Tip joint (DIP) pivot
 }
 
-function toWorld(pt: Vec3): THREE.Vector3 {
-  // MediaPipe has Y down and Z toward camera -> Three.js has Y up and Z toward viewer
-  return new THREE.Vector3(pt[0] * 0.9, -pt[1] * 0.9 - 0.55, -pt[2] * 0.9);
+interface SculptedHandRig {
+  root: THREE.Group;
+  thumb: FingerRig;
+  index: FingerRig;
+  middle: FingerRig;
+  ring: FingerRig;
+  pinky: FingerRig;
+  currentPose: HandFKPose;
 }
 
-function createHandRig(
-  jointMat: THREE.Material,
-  tipMat: THREE.Material,
-  boneMat: THREE.Material,
-  palmMat: THREE.Material,
-  initialPose: Vec3[]
-): HandRig {
-  const group = new THREE.Group();
-  const joints: THREE.Mesh[] = [];
-  const currentPts: THREE.Vector3[] = initialPose.map(toWorld);
-  const targetPts: THREE.Vector3[] = initialPose.map(toWorld);
+function clonePose(p: HandFKPose): HandFKPose {
+  return {
+    pos: [...p.pos] as [number, number, number],
+    rot: [...p.rot] as [number, number, number],
+    thumb: { ...p.thumb },
+    index: { ...p.index },
+    middle: { ...p.middle },
+    ring: { ...p.ring },
+    pinky: { ...p.pinky },
+  };
+}
 
-  const jointGeo = new THREE.SphereGeometry(0.068, 16, 16);
-  const wristGeo = new THREE.SphereGeometry(0.095, 16, 16);
-  const tipGeo = new THREE.SphereGeometry(0.062, 16, 16);
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
+}
 
-  for (let i = 0; i < 21; i++) {
-    const isWrist = i === 0;
-    const isTip = i === 4 || i === 8 || i === 12 || i === 16 || i === 20;
-    const mesh = new THREE.Mesh(
-      isWrist ? wristGeo : isTip ? tipGeo : jointGeo,
-      isTip ? tipMat : jointMat
-    );
-    mesh.position.copy(currentPts[i]);
-    mesh.castShadow = true;
-    group.add(mesh);
-    joints.push(mesh);
+function lerpPose(cur: HandFKPose, tgt: HandFKPose, alpha: number) {
+  for (let i = 0; i < 3; i++) {
+    cur.pos[i] = lerp(cur.pos[i], tgt.pos[i], alpha);
+    cur.rot[i] = lerp(cur.rot[i], tgt.rot[i], alpha);
   }
-
-  const unitCylGeo = new THREE.CylinderGeometry(1, 1, 1, 12);
-  const bones = BONE_PAIRS.map(([a, b]) => {
-    const isPalmEdge = a === 0 || b === 5 || b === 9 || b === 13;
-    const radius = isPalmEdge ? 0.056 : 0.048;
-    const mesh = new THREE.Mesh(unitCylGeo, boneMat);
-    mesh.castShadow = true;
-    group.add(mesh);
-    return { mesh, pair: [a, b] as [number, number], radius };
-  });
-
-  // Palm soft surface mesh
-  const palmGeo = new THREE.BufferGeometry();
-  const palmPositions = new Float32Array(PALM_TRIANGLES.length * 3);
-  palmGeo.setAttribute('position', new THREE.BufferAttribute(palmPositions, 3));
-  const palmMesh = new THREE.Mesh(palmGeo, palmMat);
-  group.add(palmMesh);
-
-  return { group, joints, bones, palmGeo, palmMesh, currentPts, targetPts };
+  const keys: ('thumb' | 'index' | 'middle' | 'ring' | 'pinky')[] = [
+    'thumb',
+    'index',
+    'middle',
+    'ring',
+    'pinky',
+  ];
+  for (const k of keys) {
+    cur[k].curl = lerp(cur[k].curl, tgt[k].curl, alpha);
+    cur[k].spread = lerp(cur[k].spread || 0, tgt[k].spread || 0, alpha);
+  }
 }
 
-const UP_VEC = new THREE.Vector3(0, 1, 0);
-const TMP_DIR = new THREE.Vector3();
-const TMP_MID = new THREE.Vector3();
+/**
+ * Builds one realistic sculpted anatomical 3D human hand using CapsuleGeometry segments,
+ * rounded palm body, fleshy thumb pad, wrist stub, and natural fingernail accents.
+ * side: 'right' (signer's right hand -> thumb on -X facing viewer) or 'left' (thumb on +X facing viewer)
+ */
+function buildSculptedHumanHand(
+  side: 'right' | 'left',
+  skinMat: THREE.Material,
+  creaseMat: THREE.Material,
+  nailMat: THREE.Material,
+  cuffMat: THREE.Material
+): SculptedHandRig {
+  const mirrorSign = side === 'right' ? 1 : -1;
+  const root = new THREE.Group();
 
-function updateHandRigGeometry(rig: HandRig, alpha: number) {
-  for (let i = 0; i < 21; i++) {
-    rig.currentPts[i].lerp(rig.targetPts[i], alpha);
-    rig.joints[i].position.copy(rig.currentPts[i]);
-  }
+  // 1. Wrist & Forearm Stub (grounds orientation clearly as a human hand from front view)
+  const forearmGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.72, 20);
+  const forearm = new THREE.Mesh(forearmGeo, skinMat);
+  forearm.position.set(0, -0.4, 0);
+  forearm.castShadow = true;
+  root.add(forearm);
 
-  for (const bone of rig.bones) {
-    const p1 = rig.currentPts[bone.pair[0]];
-    const p2 = rig.currentPts[bone.pair[1]];
-    TMP_DIR.subVectors(p2, p1);
-    const len = TMP_DIR.length();
-    if (len < 0.0001) {
-      bone.mesh.visible = false;
-      continue;
+  const cuffGeo = new THREE.CylinderGeometry(0.29, 0.3, 0.14, 20);
+  const cuff = new THREE.Mesh(cuffGeo, cuffMat);
+  cuff.position.set(0, -0.7, 0);
+  root.add(cuff);
+
+  // 2. Sculpted Anatomical Palm (layered rounded capsules + palm pad + knuckle ridge)
+  const palmCenter = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.44, 12, 20), skinMat);
+  palmCenter.scale.set(1.45, 1.0, 0.56);
+  palmCenter.position.set(0, 0.34, 0);
+  palmCenter.castShadow = true;
+  root.add(palmCenter);
+
+  // Outer hypothenar edge (pinky side cushion)
+  const hypoPad = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.42, 10, 16), skinMat);
+  hypoPad.scale.set(0.95, 1.0, 0.85);
+  hypoPad.position.set(0.28 * mirrorSign, 0.3, 0.02);
+  root.add(hypoPad);
+
+  // Fleshy thumb base pad (thenar eminence)
+  const thenarPad = new THREE.Mesh(new THREE.SphereGeometry(0.21, 18, 18), skinMat);
+  thenarPad.scale.set(1.05, 1.35, 0.88);
+  thenarPad.position.set(-0.26 * mirrorSign, 0.2, 0.08);
+  root.add(thenarPad);
+
+  // Subtle palm crease accent
+  const palmBridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.56, 8, 16), creaseMat);
+  palmBridge.rotation.z = Math.PI / 2;
+  palmBridge.scale.set(1, 1, 0.72);
+  palmBridge.position.set(0.02 * mirrorSign, 0.64, 0);
+  root.add(palmBridge);
+
+  // Helper to construct a tapered 3-segment sculpted finger
+  const makeFinger = (
+    basePos: [number, number, number],
+    baseRotZ: number,
+    lengths: [number, number, number],
+    radii: [number, number, number],
+    isThumb: boolean = false
+  ): FingerRig => {
+    const mcp = new THREE.Group();
+    mcp.position.set(basePos[0] * mirrorSign, basePos[1], basePos[2]);
+    mcp.rotation.z = baseRotZ * mirrorSign;
+
+    const createSegment = (len: number, r: number, addNail: boolean) => {
+      const seg = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 10, 16), skinMat);
+      seg.position.y = len * 0.5 + r * 0.2;
+      seg.castShadow = true;
+      const g = new THREE.Group();
+      g.add(seg);
+
+      // Subtle dorsal fingernail plate on tip segment
+      if (addNail) {
+        const nail = new THREE.Mesh(new THREE.BoxGeometry(r * 1.15, len * 0.75, r * 0.35), nailMat);
+        nail.position.set(0, len * 0.75, -r * 0.82);
+        g.add(nail);
+      }
+      return g;
+    };
+
+    const proxGroup = createSegment(lengths[0], radii[0], false);
+    mcp.add(proxGroup);
+
+    const pipGroup = new THREE.Group();
+    pipGroup.position.set(0, lengths[0] + radii[0] * 0.45, 0);
+    const midGroup = createSegment(lengths[1], radii[1], false);
+    pipGroup.add(midGroup);
+    mcp.add(pipGroup);
+
+    const dipGroup = new THREE.Group();
+    dipGroup.position.set(0, lengths[1] + radii[1] * 0.45, 0);
+    const distGroup = createSegment(lengths[2], radii[2], true);
+    dipGroup.add(distGroup);
+    pipGroup.add(dipGroup);
+
+    // For thumb, rotate slightly inward toward palm so curling looks natural
+    if (isThumb) {
+      mcp.rotation.y = 0.55 * mirrorSign;
     }
-    bone.mesh.visible = true;
-    TMP_MID.addVectors(p1, p2).multiplyScalar(0.5);
-    bone.mesh.position.copy(TMP_MID);
-    bone.mesh.scale.set(bone.radius, len, bone.radius);
-    TMP_DIR.normalize();
-    bone.mesh.quaternion.setFromUnitVectors(UP_VEC, TMP_DIR);
-  }
 
-  const posAttr = rig.palmGeo.getAttribute('position') as THREE.BufferAttribute;
-  for (let i = 0; i < PALM_TRIANGLES.length; i++) {
-    const pt = rig.currentPts[PALM_TRIANGLES[i]];
-    posAttr.setXYZ(i, pt.x, pt.y, pt.z);
-  }
-  posAttr.needsUpdate = true;
-  rig.palmGeo.computeVertexNormals();
+    root.add(mcp);
+    return { root: mcp, pipGroup, dipGroup };
+  };
+
+  const thumb = makeFinger([-0.36, 0.24, 0.12], 0.52, [0.22, 0.2, 0.16], [0.115, 0.1, 0.088], true);
+  const index = makeFinger([-0.27, 0.68, 0.0], 0.08, [0.28, 0.22, 0.17], [0.095, 0.085, 0.075]);
+  const middle = makeFinger([-0.08, 0.72, 0.0], 0.02, [0.32, 0.25, 0.18], [0.098, 0.088, 0.076]);
+  const ring = makeFinger([0.11, 0.69, 0.0], -0.04, [0.29, 0.23, 0.17], [0.092, 0.082, 0.072]);
+  const pinky = makeFinger([0.28, 0.63, 0.0], -0.12, [0.22, 0.17, 0.14], [0.082, 0.074, 0.065]);
+
+  return {
+    root,
+    thumb,
+    index,
+    middle,
+    ring,
+    pinky,
+    currentPose: clonePose(side === 'right' ? REST_RIGHT : REST_LEFT),
+  };
+}
+
+function applyFKToRig(rig: SculptedHandRig, side: 'right' | 'left') {
+  const p = rig.currentPose;
+  const mirrorSign = side === 'right' ? 1 : -1;
+
+  rig.root.position.set(p.pos[0], p.pos[1], p.pos[2]);
+  rig.root.rotation.set(p.rot[0], p.rot[1], p.rot[2]);
+
+  const applyFinger = (f: FingerRig, spec: { curl: number; spread?: number }, baseAngle: number, isThumb = false) => {
+    const c = Math.max(0, Math.min(1.5, spec.curl));
+    if (isThumb) {
+      f.root.rotation.x = c * 0.55;
+      f.root.rotation.z = (baseAngle + (spec.spread || 0)) * mirrorSign;
+      f.pipGroup.rotation.x = c * 0.75;
+      f.dipGroup.rotation.x = c * 0.65;
+    } else {
+      f.root.rotation.x = c * 0.92;
+      f.root.rotation.z = (baseAngle + (spec.spread || 0)) * mirrorSign;
+      f.pipGroup.rotation.x = c * 1.15;
+      f.dipGroup.rotation.x = c * 0.85;
+    }
+  };
+
+  applyFinger(rig.thumb, p.thumb, 0.45, true);
+  applyFinger(rig.index, p.index, 0.06);
+  applyFinger(rig.middle, p.middle, 0.01);
+  applyFinger(rig.ring, p.ring, -0.04);
+  applyFinger(rig.pinky, p.pinky, -0.1);
 }
 
 export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
@@ -149,24 +231,18 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
   const [isPlaying, setIsPlaying] = useState<boolean>(autoPlay);
   const [activeStepIdx, setActiveStepIdx] = useState<number>(0);
 
-  const steps: SignAnimationStep[] = useMemo(() => {
-    const built = buildSignSequence(text || 'Hello', mode);
-    return built.length > 0 ? built : buildSignSequence('Hello', 'smart');
-  }, [text, mode]);
+  const plan = useMemo(() => buildSignPlan(text || 'What are you doing?', mode), [text, mode]);
+  const steps = plan.steps;
 
-  // Reset timeline cleanly whenever input phrase or mode changes
   useEffect(() => {
     setActiveStepIdx(0);
     setIsPlaying(autoPlay);
   }, [text, mode, autoPlay]);
 
-  // Refs synced to animation loop
   const stepsRef = useRef(steps);
   stepsRef.current = steps;
   const speedRef = useRef(speed);
   speedRef.current = speed;
-  const isPlayingRef = useRef(isPlaying);
-  isPlayingRef.current = isPlaying;
   const activeStepIdxRef = useRef(activeStepIdx);
   activeStepIdxRef.current = activeStepIdx;
   const lightThemeRef = useRef(isLightTheme);
@@ -174,25 +250,19 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
 
   const sceneRefs = useRef<{
     scene: THREE.Scene;
-    rig1: HandRig;
-    rig2: HandRig;
-    bgColorLight: THREE.Color;
-    bgColorDark: THREE.Color;
-    grid: THREE.GridHelper;
+    bgLight: THREE.Color;
+    bgDark: THREE.Color;
   } | null>(null);
 
-  // Playback timer driving steps & sub-frames
   useEffect(() => {
     if (!isPlaying || steps.length === 0) return;
-
     const currentStep = steps[activeStepIdx] || steps[0];
-    const stepDuration = Math.max(380, Math.round(currentStep.durationMs / speed));
+    const stepDuration = Math.max(420, Math.round(currentStep.durationMs / speed));
 
     const timer = setTimeout(() => {
       if (activeStepIdx + 1 < steps.length) {
         setActiveStepIdx(activeStepIdx + 1);
       } else {
-        // Loop smoothly after short pause
         setActiveStepIdx(0);
       }
     }, stepDuration);
@@ -200,7 +270,6 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     return () => clearTimeout(timer);
   }, [isPlaying, activeStepIdx, steps, speed]);
 
-  // Initialize Three.js WebGL stage once
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -209,76 +278,73 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     const height = container.clientHeight || 320;
 
     const scene = new THREE.Scene();
-    const bgColorLight = new THREE.Color(0xf4f7fb);
-    const bgColorDark = new THREE.Color(0x090f1d);
-    scene.background = lightThemeRef.current ? bgColorLight : bgColorDark;
+    const bgLight = new THREE.Color(0xf4f7fb);
+    const bgDark = new THREE.Color(0x090f1d);
+    scene.background = lightThemeRef.current ? bgLight : bgDark;
 
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
-    camera.position.set(0, 0.55, 5.2);
-    camera.lookAt(0, 0.25, 0);
+    const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
+    camera.position.set(0, 0.05, 4.4);
+    camera.lookAt(0, -0.1, 0);
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false });
+    const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.shadowMap.enabled = true;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Studio 3-point lighting
-    scene.add(new THREE.AmbientLight(0xffffff, 0.8));
-    const keyLight = new THREE.DirectionalLight(0xfff5ea, 1.0);
-    keyLight.position.set(3, 5, 4);
+    // Warm studio 3-point lighting for natural human skin shading
+    scene.add(new THREE.AmbientLight(0xffffff, 0.72));
+    const keyLight = new THREE.DirectionalLight(0xfff6ed, 1.05);
+    keyLight.position.set(2.5, 4.5, 5);
     keyLight.castShadow = true;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xbae6fd, 0.55);
-    fillLight.position.set(-4, 2, 3);
+    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.45);
+    fillLight.position.set(-4, 1.5, 3);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0x818cf8, 0.35);
-    rimLight.position.set(0, -3, -4);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.3);
+    rimLight.position.set(0, -2, -4);
     scene.add(rimLight);
 
-    // Subtle floor grid
-    const grid = new THREE.GridHelper(8, 16, 0x94a3b8, 0xcbd5e1);
-    grid.position.y = -1.65;
-    (grid.material as THREE.Material).opacity = 0.28;
+    // Subtle desk/floor plane indicator
+    const grid = new THREE.GridHelper(6, 12, 0x94a3b8, 0xcbd5e1);
+    grid.position.y = -1.6;
+    (grid.material as THREE.Material).opacity = 0.25;
     (grid.material as THREE.Material).transparent = true;
     scene.add(grid);
 
-    // Materials: Sleek skin/studio ceramic aesthetic
-    const jointMat = new THREE.MeshStandardMaterial({
-      color: 0xe2a898,
-      roughness: 0.45,
-      metalness: 0.08,
+    const skinMat = new THREE.MeshStandardMaterial({
+      color: 0xeeb99d,
+      roughness: 0.52,
+      metalness: 0.04,
     });
-    const tipMat = new THREE.MeshStandardMaterial({
-      color: 0x0ea5e9,
+    const creaseMat = new THREE.MeshStandardMaterial({
+      color: 0xdfa284,
+      roughness: 0.58,
+      metalness: 0.02,
+    });
+    const nailMat = new THREE.MeshStandardMaterial({
+      color: 0xf8dcd0,
       roughness: 0.3,
-      metalness: 0.2,
-    });
-    const boneMat = new THREE.MeshStandardMaterial({
-      color: 0xf1c2b2,
-      roughness: 0.5,
       metalness: 0.05,
     });
-    const palmMat = new THREE.MeshStandardMaterial({
-      color: 0xeab6a6,
-      roughness: 0.55,
-      side: THREE.DoubleSide,
+    const cuffMat = new THREE.MeshStandardMaterial({
+      color: 0x1e293b,
+      roughness: 0.6,
     });
 
     const stageGroup = new THREE.Group();
     scene.add(stageGroup);
 
-    const rig1 = createHandRig(jointMat, tipMat, boneMat, palmMat, REST_HAND_LEFT);
-    const rig2 = createHandRig(jointMat, tipMat, boneMat, palmMat, REST_HAND_RIGHT);
-    stageGroup.add(rig1.group);
-    stageGroup.add(rig2.group);
+    const rightHandRig = buildSculptedHumanHand('right', skinMat, creaseMat, nailMat, cuffMat);
+    const leftHandRig = buildSculptedHumanHand('left', skinMat, creaseMat, nailMat, cuffMat);
+    stageGroup.add(rightHandRig.root);
+    stageGroup.add(leftHandRig.root);
 
-    sceneRefs.current = { scene, rig1, rig2, bgColorLight, bgColorDark, grid };
+    sceneRefs.current = { scene, bgLight, bgDark };
 
-    // Mouse / Touch drag to inspect 3D angle
     let isDragging = false;
     let prevX = 0;
     let targetRotY = 0;
@@ -290,7 +356,7 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     const onPointerMove = (e: PointerEvent) => {
       if (!isDragging) return;
       targetRotY += (e.clientX - prevX) * 0.01;
-      targetRotY = Math.max(-0.9, Math.min(0.9, targetRotY));
+      targetRotY = Math.max(-0.85, Math.min(0.85, targetRotY));
       prevX = e.clientX;
     };
     const onPointerUp = () => {
@@ -302,7 +368,6 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', onPointerUp);
 
-    // ResizeObserver for responsive container
     const resizeObs = new ResizeObserver(() => {
       if (!container) return;
       const w = container.clientWidth;
@@ -327,39 +392,20 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
       const step = curSteps[idx];
 
       if (step && step.frames.length > 0) {
-        // Oscillate smoothly between keyframes if a word has 2-3 motion frames
-        const frameCount = step.frames.length;
-        const subIdx = frameCount === 1
+        const frameIdx = step.frames.length === 1
           ? 0
-          : Math.floor((elapsed * 2.2 * speedRef.current) % frameCount);
-        const frame = step.frames[subIdx];
+          : Math.floor((elapsed * 2.1 * speedRef.current) % step.frames.length);
+        const kf = step.frames[frameIdx];
 
-        if (frame.hand1 && frame.hand1.length === 21) {
-          for (let i = 0; i < 21; i++) {
-            rig1.targetPts[i].copy(toWorld(frame.hand1[i]));
-          }
-        }
-        if (frame.hand2 && frame.hand2.length === 21) {
-          for (let i = 0; i < 21; i++) {
-            rig2.targetPts[i].copy(toWorld(frame.hand2[i]));
-          }
-        } else {
-          // Rest second hand gently at bottom right when 1-hand sign is shown
-          for (let i = 0; i < 21; i++) {
-            rig2.targetPts[i].copy(toWorld(REST_HAND_RIGHT[i]));
-          }
-        }
+        const alpha = Math.min(0.24, 0.14 * speedRef.current);
+        lerpPose(rightHandRig.currentPose, kf.right, alpha);
+        lerpPose(leftHandRig.currentPose, kf.left, alpha);
       }
 
-      // Smooth 60fps pose interpolation
-      const lerpAlpha = Math.min(0.24, 0.14 * speedRef.current);
-      updateHandRigGeometry(rig1, lerpAlpha);
-      updateHandRigGeometry(rig2, lerpAlpha);
+      applyFKToRig(rightHandRig, 'right');
+      applyFKToRig(leftHandRig, 'left');
 
-      // Gentle breathing / studio hover + user drag rotation
       stageGroup.rotation.y += (targetRotY - stageGroup.rotation.y) * 0.1;
-      stageGroup.position.y = Math.sin(elapsed * 1.6) * 0.03;
-
       renderer.render(scene, camera);
     };
 
@@ -375,12 +421,11 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     };
   }, []);
 
-  // Update Three.js theme background cleanly
   useEffect(() => {
     if (!sceneRefs.current) return;
     sceneRefs.current.scene.background = isLightTheme
-      ? sceneRefs.current.bgColorLight
-      : sceneRefs.current.bgColorDark;
+      ? sceneRefs.current.bgLight
+      : sceneRefs.current.bgDark;
   }, [isLightTheme]);
 
   const activeStep = steps[activeStepIdx] || steps[0];
@@ -393,11 +438,10 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
           : 'bg-[#090f1d] border-slate-800 text-slate-100'
       }`}
     >
-      {/* 3D WebGL Viewport */}
+      {/* 3D Human Dual-Hand Viewport */}
       <div className={`relative w-full ${heightClass} overflow-hidden select-none`}>
         <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
 
-        {/* Top-left Active Sign Badge */}
         {activeStep && (
           <div className="absolute top-3 left-3 flex items-center gap-2 pointer-events-none">
             <div
@@ -409,7 +453,7 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
             >
               <Hand className="w-3.5 h-3.5 text-cyan-600" />
               <span className="text-xs font-bold tracking-wide">
-                {activeStep.type === 'word' ? activeStep.token.toUpperCase() : `Letter "${activeStep.token}"`}
+                {activeStep.type === 'word' ? activeStep.token : `Letter "${activeStep.token}"`}
               </span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 font-semibold">
                 {activeStep.handsCount === 2 ? '2 Hands' : '1 Hand'}
@@ -418,34 +462,32 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
           </div>
         )}
 
-        {/* Top-right Controls: Mode + Theme */}
+        {/* Mode & Theme Toggle */}
         <div className="absolute top-3 right-3 flex items-center gap-1.5">
           <button
             onClick={() => setMode(m => (m === 'smart' ? 'fingerspell' : 'smart'))}
-            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold backdrop-blur-md transition-colors cursor-pointer ${
+            className={`px-2.5 py-1 rounded-lg border text-[11px] font-semibold backdrop-blur-md cursor-pointer ${
               isLightTheme
                 ? 'bg-white/90 border-slate-200 text-slate-700 hover:bg-slate-100'
                 : 'bg-slate-950/80 border-slate-700 text-slate-300 hover:text-white'
             }`}
-            title="Switch between Word Signs + Spelling vs Full Letter-by-Letter Spelling"
           >
-            {mode === 'smart' ? 'Words + Letters' : 'Letters Only (A-Z)'}
+            {mode === 'smart' ? 'Natural ISL + Spelling' : 'Letters Only (A-Z)'}
           </button>
 
           <button
             onClick={() => setIsLightTheme(prev => !prev)}
-            className={`p-1.5 rounded-lg border backdrop-blur-md transition-colors cursor-pointer ${
+            className={`p-1.5 rounded-lg border backdrop-blur-md cursor-pointer ${
               isLightTheme
                 ? 'bg-white/90 border-slate-200 text-slate-600 hover:text-slate-900'
                 : 'bg-slate-950/80 border-slate-700 text-slate-300 hover:text-white'
             }`}
-            title={isLightTheme ? 'Dark background' : 'Light studio background'}
           >
             {isLightTheme ? <Moon className="w-3.5 h-3.5" /> : <Sun className="w-3.5 h-3.5" />}
           </button>
         </div>
 
-        {/* Bottom-right Play/Pause/Speed pill */}
+        {/* Playback Controls */}
         <div className="absolute bottom-3 right-3 flex items-center gap-1.5">
           <button
             onClick={() => setIsPlaying(p => !p)}
@@ -464,7 +506,7 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
                 ? 'bg-white/90 border-slate-200 text-slate-700 hover:bg-slate-100'
                 : 'bg-slate-950/85 border-slate-700 text-slate-300 hover:text-white'
             }`}
-            title="Replay animation"
+            title="Replay"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -481,19 +523,18 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
         </div>
       </div>
 
-      {/* Synchronized Subtitles & Word/Letter Sequence Strip */}
+      {/* Synchronized Subtitles & ISL Sequence Bar */}
       <div
         className={`px-4 py-3 border-t space-y-2 ${
           isLightTheme ? 'bg-slate-50/90 border-slate-200' : 'bg-[#0b1222] border-slate-800'
         }`}
       >
-        {/* Subtitle Text */}
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <div className="text-sm font-bold leading-snug">
-              &quot;{text || 'Hello'}&quot;
+              &quot;{plan.originalSentence}&quot;
             </div>
-            {subtitleOriginal && subtitleOriginal !== text && (
+            {subtitleOriginal && subtitleOriginal !== plan.originalSentence && (
               <div className={`text-xs mt-0.5 ${isLightTheme ? 'text-slate-600' : 'text-slate-300'}`}>
                 {subtitleOriginal}
                 {subtitleRomanized && (
@@ -509,7 +550,7 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
           )}
         </div>
 
-        {/* Clickable Sequence Chips */}
+        {/* Clickable Word & Letter Sequence */}
         <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto pt-1">
           {steps.map((s, idx) => {
             const active = idx === activeStepIdx;

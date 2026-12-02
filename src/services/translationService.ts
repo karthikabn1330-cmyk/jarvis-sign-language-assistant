@@ -218,7 +218,7 @@ class TranslationService {
         }
       }
     } else {
-      const gRes = await this.queryGoogleTranslate(cleanText, sl, tl);
+      const gRes = await this.queryGoogleTranslate(cleanText, 'auto', tl);
       if (gRes) {
         translatedText = gRes.translated;
         srcRoman = gRes.srcRoman;

@@ -8,21 +8,22 @@ interface TextToSignProps {
   initialSearchText?: string;
 }
 
-const QUICK_PHRASES = [
-  'Good morning',
+const CONVERSATION_SENTENCES = [
   'What are you doing?',
-  'Hello',
-  'Thank you',
   'How are you?',
-  'Please help me',
-  'Welcome',
-  'Yes',
-  'I love you',
+  'What kind of job you do?',
+  'Why this project is important?',
+  'Good morning, nice to meet you',
+  'We need to discuss the project',
+  'When is the next meeting?',
+  'I am a student learning computer science',
+  'Thank you for helping me',
+  'Please explain this work',
 ];
 
 export const TextToSign: React.FC<TextToSignProps> = ({ initialSearchText = '' }) => {
-  const [inputText, setInputText] = useState<string>(initialSearchText || 'Good morning');
-  const [activePhrase, setActivePhrase] = useState<string>(initialSearchText || 'Good morning');
+  const [inputText, setInputText] = useState<string>(initialSearchText || 'What are you doing?');
+  const [activePhrase, setActivePhrase] = useState<string>(initialSearchText || 'What are you doing?');
   const [allEntries, setAllEntries] = useState<DictionaryEntry[]>([]);
 
   useEffect(() => {
@@ -42,35 +43,31 @@ export const TextToSign: React.FC<TextToSignProps> = ({ initialSearchText = '' }
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
-      {/* Header */}
       <div className="border-b border-slate-800/80 pb-4">
         <h2 className="text-2xl font-bold text-white tracking-tight">
           3D Sign Language Video Simulator
         </h2>
         <p className="text-xs text-slate-400">
-          Type any phrase or sentence to animate Indian Sign Language gestures and fingerspelling in 3D with synchronized subtitles.
+          Converts spoken or typed sentences into Indian Sign Language grammar and animates sculpted 3D human hands with subtitles.
         </p>
       </div>
 
-      {/* Main Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left: 3D Sign Simulator Video */}
         <div className="lg:col-span-7 space-y-4">
-          <SignAvatar3D text={activePhrase} heightClass="h-[400px]" autoPlay={true} />
+          <SignAvatar3D text={activePhrase} heightClass="h-[410px]" autoPlay={true} />
         </div>
 
-        {/* Right: Sentence Input & Quick Phrases */}
         <div className="lg:col-span-5 space-y-5">
           <div className="p-5 rounded-2xl bg-[#090f1d] border border-slate-800 space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
               <Search className="w-4 h-4 text-cyan-400" />
-              <span>Enter Text to Sign</span>
+              <span>Type Any Sentence to Animate</span>
             </h3>
 
             <div className="flex gap-2">
               <input
                 type="text"
-                placeholder="Type any sentence (e.g. 'Good morning', 'What are you doing?')..."
+                placeholder="e.g. Why this project is important?"
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handlePlayPhrase(inputText)}
@@ -88,14 +85,14 @@ export const TextToSign: React.FC<TextToSignProps> = ({ initialSearchText = '' }
           <div className="p-5 rounded-2xl bg-[#090f1d] border border-slate-800 space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
               <Video className="w-4 h-4 text-cyan-400" />
-              <span>Quick Phrases</span>
+              <span>Daily, Student &amp; Corporate Sentences</span>
             </h3>
             <div className="flex flex-wrap gap-2">
-              {QUICK_PHRASES.map((phrase) => (
+              {CONVERSATION_SENTENCES.map((phrase) => (
                 <button
                   key={phrase}
                   onClick={() => handlePlayPhrase(phrase)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-medium text-left transition-colors cursor-pointer ${
                     activePhrase.toLowerCase() === phrase.toLowerCase()
                       ? 'bg-cyan-500 text-slate-950 border-cyan-400 font-semibold'
                       : 'bg-slate-900 border-slate-800 text-slate-300 hover:border-slate-600'
@@ -110,11 +107,11 @@ export const TextToSign: React.FC<TextToSignProps> = ({ initialSearchText = '' }
           <div className="p-5 rounded-2xl bg-[#090f1d] border border-slate-800 space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300 flex items-center gap-2">
               <BookOpen className="w-4 h-4 text-cyan-400" />
-              <span>Dictionary Phrases</span>
+              <span>Dictionary Signs</span>
             </h3>
 
-            <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
-              {allEntries.slice(0, 12).map((entry) => (
+            <div className="space-y-2 max-h-[210px] overflow-y-auto pr-1">
+              {allEntries.slice(0, 14).map((entry) => (
                 <div
                   key={entry.id}
                   onClick={() => handlePlayPhrase(entry.phrase)}

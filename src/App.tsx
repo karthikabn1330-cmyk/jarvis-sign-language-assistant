@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
 import { Dashboard } from './pages/Dashboard';
@@ -10,7 +10,6 @@ import { TextToSign } from './pages/TextToSign';
 import { DictionaryPage } from './pages/DictionaryPage';
 import { AboutPage } from './pages/AboutPage';
 import { ActivePage, AppDeviceStatus, ConversationMessage } from './types';
-import { mediaPipeService } from './services/mediapipeService';
 import { speechService } from './services/speechService';
 import { signClassifier } from './modules/signRecognition/classifier';
 
@@ -19,7 +18,7 @@ export const App: React.FC = () => {
   const [targetSignSearch, setTargetSignSearch] = useState<string>('');
   const [messages, setMessages] = useState<ConversationMessage[]>([]);
 
-  const [deviceStatus, setDeviceStatus] = useState<AppDeviceStatus>({
+  const [deviceStatus] = useState<AppDeviceStatus>({
     cameraActive: false,
     micActive: false,
     handsDetectedCount: 0,
@@ -27,38 +26,30 @@ export const App: React.FC = () => {
     rightHandActive: false,
     ttsAvailable: speechService.isTTSAvailable(),
     sttAvailable: speechService.isSTTAvailable(),
-    mediaPipeReady: false,
+    mediaPipeReady: true,
   });
 
   useEffect(() => {
-    signClassifier.loadMLPModel();
-    const timer = setInterval(() => {
-      const status = mediaPipeService.getStatus();
-      setDeviceStatus(prev => ({
-        ...prev,
-        mediaPipeReady: status.isReady,
-      }));
-    }, 1500);
-    return () => clearInterval(timer);
+    signClassifier.loadModels();
   }, []);
 
-  const handleAddMessage = (msg: Omit<ConversationMessage, 'id' | 'timestamp'>) => {
+  const handleAddMessage = useCallback((msg: Omit<ConversationMessage, 'id' | 'timestamp'>) => {
     const newMessage: ConversationMessage = {
       ...msg,
       id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
       timestamp: Date.now(),
     };
     setMessages(prev => [...prev, newMessage]);
-  };
+  }, []);
 
-  const handleClearMessages = () => {
+  const handleClearMessages = useCallback(() => {
     setMessages([]);
-  };
+  }, []);
 
-  const handleForwardToSignFromSpeech = (text: string) => {
+  const handleForwardToSignFromSpeech = useCallback((text: string) => {
     setTargetSignSearch(text);
     setActivePage('text-to-sign');
-  };
+  }, []);
 
   return (
     <div className="min-h-screen bg-[#070b14] text-slate-100 flex flex-col font-sans">

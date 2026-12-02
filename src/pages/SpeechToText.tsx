@@ -4,7 +4,6 @@ import {
   MicOff,
   Copy,
   Trash2,
-  ArrowRight,
   ArrowLeftRight,
   AlertTriangle,
   Languages,
@@ -12,7 +11,7 @@ import {
   VolumeX,
   Video,
 } from 'lucide-react';
-import { speechService } from '../services/speechService';
+import { speechService, ContinuousSpeechSession } from '../services/speechService';
 import { translationService, SUPPORTED_LANGUAGES, TranslationOutput } from '../services/translationService';
 import { ActivePage, ConversationMessage } from '../types';
 
@@ -30,7 +29,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
   const [sourceLanguage, setSourceLanguage] = useState<string>('ta-IN');
   const [targetLanguage, setTargetLanguage] = useState<string>('en-IN');
   const [isListening, setIsListening] = useState<boolean>(false);
-  const [autoSpeakTranslation, setAutoSpeakTranslation] = useState<boolean>(false); // Default text-only unless user turns Speaker ON or clicks speaker button!
+  const [autoSpeakTranslation, setAutoSpeakTranslation] = useState<boolean>(false);
   const [liveTranscript, setLiveTranscript] = useState<string>('');
   const [liveResult, setLiveResult] = useState<TranslationOutput | null>(null);
   const [historyList, setHistoryList] = useState<TranslationOutput[]>([]);
@@ -38,11 +37,12 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  const recognizerRef = useRef<any>(null);
-  const shouldListenRef = useRef<boolean>(false);
+  const sessionRef = useRef<ContinuousSpeechSession | null>(null);
   const interimTimerRef = useRef<number | null>(null);
   const targetLangRef = useRef(targetLanguage);
   targetLangRef.current = targetLanguage;
+  const sourceLangRef = useRef(sourceLanguage);
+  sourceLangRef.current = sourceLanguage;
   const autoSpeakRef = useRef(autoSpeakTranslation);
   autoSpeakRef.current = autoSpeakTranslation;
 
@@ -50,10 +50,8 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
 
   useEffect(() => {
     return () => {
-      shouldListenRef.current = false;
-      try {
-        recognizerRef.current?.stop();
-      } catch {}
+      sessionRef.current?.stop();
+      sessionRef.current = null;
       if (interimTimerRef.current) clearTimeout(interimTimerRef.current);
     };
   }, []);
@@ -77,83 +75,49 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
     });
   }, [onAddMessage]);
 
-  const startListeningWithLang = useCallback((srcLang: string) => {
+  const toggleListening = () => {
     setErrorMessage(null);
-    if (recognizerRef.current) {
-      try {
-        recognizerRef.current.stop();
-      } catch {}
+    if (isListening && sessionRef.current) {
+      sessionRef.current.stop();
+      sessionRef.current = null;
+      setIsListening(false);
+      return;
     }
 
-    const rec = speechService.createRecognizer(
-      async (transcript, isFinal) => {
-        // Immediate 0ms display of recognized words
+    const session = speechService.startContinuousSession(sourceLanguage, {
+      onResult: async (transcript, isFinal) => {
         setLiveTranscript(transcript);
-
         if (isFinal) {
           if (interimTimerRef.current) clearTimeout(interimTimerRef.current);
-          const out = await translationService.translate(transcript, srcLang, targetLangRef.current);
+          const out = await translationService.translate(transcript, sourceLangRef.current, targetLangRef.current);
           commitResult(out);
         } else {
           if (interimTimerRef.current) clearTimeout(interimTimerRef.current);
           interimTimerRef.current = window.setTimeout(async () => {
-            const out = await translationService.translate(transcript, srcLang, targetLangRef.current);
+            const out = await translationService.translate(transcript, sourceLangRef.current, targetLangRef.current);
             setLiveResult(out);
           }, 220);
         }
       },
-      (error) => {
-        if (error.includes('denied') || error.includes('supported') || error.includes('hardware')) {
-          setErrorMessage(error);
-          setIsListening(false);
-          shouldListenRef.current = false;
-        }
-      },
-      (listeningState) => {
-        setIsListening(listeningState);
-        if (!listeningState && shouldListenRef.current) {
-          setTimeout(() => {
-            if (shouldListenRef.current) {
-              try {
-                recognizerRef.current?.start();
-              } catch {}
-            }
-          }, 250);
-        }
-      },
-      srcLang
-    );
-
-    if (rec) {
-      recognizerRef.current = rec;
-      try {
-        rec.start();
-        shouldListenRef.current = true;
-        setIsListening(true);
-      } catch (err: any) {
-        setErrorMessage('Microphone busy: ' + (err.message || 'Try again'));
+      onError: (err) => {
+        setErrorMessage(err);
         setIsListening(false);
-        shouldListenRef.current = false;
-      }
-    }
-  }, [commitResult]);
+        sessionRef.current = null;
+      },
+      onStateChange: (listening) => {
+        setIsListening(listening);
+      },
+    });
 
-  const toggleListening = () => {
-    if (isListening || shouldListenRef.current) {
-      shouldListenRef.current = false;
-      try {
-        recognizerRef.current?.stop();
-      } catch {}
-      setIsListening(false);
-    } else {
-      startListeningWithLang(sourceLanguage);
+    if (session) {
+      sessionRef.current = session;
     }
   };
 
   const handleSourceLanguageChange = (langCode: string) => {
     setSourceLanguage(langCode);
-    if (isListening || shouldListenRef.current) {
-      startListeningWithLang(langCode);
+    if (sessionRef.current) {
+      sessionRef.current.changeLanguage(langCode);
     }
   };
 
@@ -162,8 +126,8 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
     const prevTgt = targetLanguage;
     setSourceLanguage(prevTgt);
     setTargetLanguage(prevSrc);
-    if (isListening || shouldListenRef.current) {
-      startListeningWithLang(prevTgt);
+    if (sessionRef.current) {
+      sessionRef.current.changeLanguage(prevTgt);
     }
   };
 
@@ -192,7 +156,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto pb-12">
-      {/* Header */}
       <div className="border-b border-slate-800/80 pb-4">
         <h2 className="text-2xl font-bold text-white tracking-tight">
           Multilingual Voice &amp; Text Translator
@@ -206,7 +169,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
         <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/40 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
           <div className="text-xs text-amber-200">
-            Live microphone speech recognition works in Google Chrome or Microsoft Edge. You can still type in the box below to translate.
+            Live microphone speech recognition requires Google Chrome or Microsoft Edge. You can still type in the box below to translate.
           </div>
         </div>
       )}
@@ -249,7 +212,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
         </div>
 
         <div className="flex items-center gap-3">
-          {/* Speaker Mode Toggle: OFF = text only, ON = auto-reads translations */}
           <button
             onClick={() => setAutoSpeakTranslation(prev => !prev)}
             className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-medium transition-all cursor-pointer ${
@@ -271,7 +233,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
             onClick={toggleListening}
             className={`flex items-center gap-2 px-5 py-2 rounded-xl font-bold text-xs transition-all cursor-pointer ${
               isListening
-                ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse'
+                ? 'bg-rose-600 hover:bg-rose-500 text-white'
                 : 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
             }`}
           >
@@ -297,7 +259,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
         </div>
       )}
 
-      {/* Live Speech Transcription & Live Translation Card */}
       {(liveTranscript || isListening) && (
         <div className="p-5 rounded-2xl bg-slate-900 border border-cyan-500/40 shadow-lg space-y-4">
           <div className="flex items-center justify-between text-xs">
@@ -349,7 +310,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
         </div>
       )}
 
-      {/* Quick Manual Type & Translate */}
       <form onSubmit={handleManualSubmit} className="flex gap-2">
         <input
           type="text"
@@ -366,7 +326,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
         </button>
       </form>
 
-      {/* Translation Results List */}
       <div className="space-y-3">
         <div className="flex items-center justify-between text-xs font-semibold text-slate-400 px-1">
           <span>Translations ({historyList.length})</span>
@@ -393,7 +352,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
                 className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4"
               >
                 <div className="space-y-2 flex-1">
-                  {/* Original */}
                   <div>
                     <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-slate-800 text-slate-300 mr-2">
                       {item.detectedSourceName}
@@ -406,7 +364,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
                     )}
                   </div>
 
-                  {/* Translated */}
                   <div className="pt-1.5 border-t border-slate-800/80">
                     <span className="text-[10px] uppercase font-semibold px-2 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-800/60 mr-2">
                       {item.targetName}
@@ -420,7 +377,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
                   </div>
                 </div>
 
-                {/* Action Icons: Speaker, Copy, 3D Sign */}
                 <div className="flex items-center gap-2 shrink-0">
                   <button
                     onClick={() => speakTranslated(item.translatedText, item.targetSpeechCode)}
@@ -446,7 +402,6 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
                   >
                     <Video className="w-3.5 h-3.5" />
                     <span>3D Sign</span>
-                    <ArrowRight className="w-3 h-3" />
                   </button>
                 </div>
               </div>
