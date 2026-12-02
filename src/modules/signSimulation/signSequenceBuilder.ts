@@ -38,10 +38,10 @@ export interface ISLTranslationPlan {
   steps: SignAnimationStep[];
 }
 
-// Comfortable resting poses at lower sides of signing space
+// Comfortable resting poses directly above each anchored wrist pedestal
 export const REST_RIGHT: HandFKPose = {
-  pos: [-1.1, -1.15, -0.15],
-  rot: [0.35, 0.3, 0.12],
+  pos: [-0.85, -0.75, 0.0],
+  rot: [0.25, 0.2, 0.06],
   thumb: { curl: 0.25, spread: 0.1 },
   index: { curl: 0.4, spread: 0 },
   middle: { curl: 0.42, spread: 0 },
@@ -50,8 +50,8 @@ export const REST_RIGHT: HandFKPose = {
 };
 
 export const REST_LEFT: HandFKPose = {
-  pos: [1.1, -1.15, -0.15],
-  rot: [0.35, -0.3, -0.12],
+  pos: [0.85, -0.75, 0.0],
+  rot: [0.25, -0.2, -0.06],
   thumb: { curl: 0.25, spread: 0.1 },
   index: { curl: 0.4, spread: 0 },
   middle: { curl: 0.42, spread: 0 },
@@ -59,9 +59,9 @@ export const REST_LEFT: HandFKPose = {
   pinky: { curl: 0.48, spread: 0 },
 };
 
-function makePose(partial: Partial<HandFKPose> & { pos?: [number, number, number]; rot?: [number, number, number] }, base: HandFKPose = REST_RIGHT): HandFKPose {
+function makePose(partial: Partial<HandFKPose> & { pos?: [number, number, number]; rot?: [number, number, number] }): HandFKPose {
   return {
-    pos: partial.pos || [0, -0.55, 0.1],
+    pos: partial.pos || [-0.4, -0.35, 0.15],
     rot: partial.rot || [0, 0, 0],
     thumb: partial.thumb || { curl: 0.1, spread: 0.15 },
     index: partial.index || { curl: 0.05, spread: 0 },

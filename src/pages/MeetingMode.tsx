@@ -10,11 +10,13 @@ import {
   Delete,
   Space,
   MessageSquare,
+  UserCheck,
 } from 'lucide-react';
 import { CameraHandTracker } from '../components/CameraHandTracker';
 import { SignAvatar3D } from '../components/SignAvatar3D';
 import { signClassifier } from '../modules/signRecognition/classifier';
-import { speechService, ContinuousSpeechSession } from '../services/speechService';
+import { reconstructEnglishSentence } from '../modules/signRecognition/temporalRecognizer';
+import { speechService, ContinuousSpeechSession, VoiceGender } from '../services/speechService';
 import { translationService, SUPPORTED_LANGUAGES, TranslationOutput } from '../services/translationService';
 import { HandDetectionResult, ConversationMessage } from '../types';
 
@@ -29,22 +31,36 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
   onAddMessage,
   onClearMessages,
 }) => {
-  // ================= SIGN LANGUAGE -> AUDIO & SUBTITLES =================
+  // ================= VOICE GENDER TOGGLE =================
+  const [voiceGender, setVoiceGender] = useState<VoiceGender>('female');
+  const voiceGenderRef = useRef<VoiceGender>(voiceGender);
+  voiceGenderRef.current = voiceGender;
+
+  useEffect(() => {
+    speechService.setDefaultGender(voiceGender);
+  }, [voiceGender]);
+
+  // ================= SIGN LANGUAGE -> SENTENCE, AUDIO & SUBTITLES =================
   const [currentRecognition, setCurrentRecognition] = useState<{
     label: string;
     confidence: number;
     isKnown: boolean;
+    motionType?: string;
   }>({
     label: 'Show 1 or 2 hands',
     confidence: 0,
     isKnown: false,
   });
 
-  const [signSentence, setSignSentence] = useState<string>('');
+  const [signTokens, setSignTokens] = useState<string[]>([]);
   const [autoSpeakSign, setAutoSpeakSign] = useState<boolean>(true);
   const lastCandidateRef = useRef<string>('');
   const stableFramesRef = useRef<number>(0);
   const lastCommittedRef = useRef<{ label: string; time: number }>({ label: '', time: 0 });
+  const autoSpeakSignRef = useRef(autoSpeakSign);
+  autoSpeakSignRef.current = autoSpeakSign;
+
+  const decodedSentence = reconstructEnglishSentence(signTokens);
 
   // ================= SPOKEN VOICE -> 3D SIGN & SUBTITLES =================
   const [sourceLanguage, setSourceLanguage] = useState<string>('ta-IN');
@@ -77,31 +93,34 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
 
   const commitDetectedSign = useCallback((label: string) => {
     const now = Date.now();
-    if (lastCommittedRef.current.label === label && now - lastCommittedRef.current.time < 2000) {
+    if (lastCommittedRef.current.label === label && now - lastCommittedRef.current.time < 1800) {
       return;
     }
     lastCommittedRef.current = { label, time: now };
 
-    setSignSentence(prev => {
-      if (label.length === 1) return prev + label;
-      return prev ? `${prev} ${label}` : label;
+    setSignTokens(prev => {
+      const next = [...prev, label];
+      const rebuilt = reconstructEnglishSentence(next);
+      if (autoSpeakSignRef.current) {
+        // Speak the newly detected word or reconstructed phrase cleanly
+        const toSpeak = next.length > 1 && rebuilt.split(' ').length > 1 ? label : rebuilt || label;
+        speechService.speak(toSpeak, { lang: 'en-IN', gender: voiceGenderRef.current });
+      }
+      return next;
     });
-
-    if (autoSpeakSign) {
-      speechService.speak(label, { lang: 'en-IN' });
-    }
 
     onAddMessage({
       sender: 'client',
       senderName: 'Sign Language',
       text: label,
       signLabel: label,
-      isSpoken: autoSpeakSign,
+      isSpoken: autoSpeakSignRef.current,
     });
-  }, [autoSpeakSign, onAddMessage]);
+  }, [onAddMessage]);
 
   const handleHandsDetected = (detection: HandDetectionResult) => {
     if (detection.hands.length === 0) {
+      signClassifier.classify([]); // Update temporal grace buffer
       setCurrentRecognition({ label: 'Show 1 or 2 hands', confidence: 0, isKnown: false });
       stableFramesRef.current = 0;
       lastCandidateRef.current = '';
@@ -113,12 +132,15 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
       label: result.label,
       confidence: result.confidence,
       isKnown: result.isKnown,
+      motionType: result.motionType,
     });
 
-    if (result.isKnown && result.label !== 'Unknown Sign' && !result.label.startsWith('Loading')) {
+    if (result.isKnown && result.label !== 'Unknown Sign' && !result.label.startsWith('Analyzing')) {
+      // Dynamic motion signs lock faster (4 frames) since trajectory was already verified across 8+ frames
+      const neededFrames = result.motionType?.includes('Motion') ? 3 : 8;
       if (lastCandidateRef.current === result.label) {
         stableFramesRef.current += 1;
-        if (stableFramesRef.current === 8) {
+        if (stableFramesRef.current === neededFrames) {
           commitDetectedSign(result.label);
         }
       } else {
@@ -130,9 +152,9 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
     }
   };
 
-  const speakSignSubtitle = () => {
-    if (!signSentence.trim()) return;
-    speechService.speak(signSentence.trim(), { lang: 'en-IN' }, true);
+  const speakSignSentence = () => {
+    if (!decodedSentence.trim()) return;
+    speechService.speak(decodedSentence, { lang: 'en-IN', gender: voiceGender }, true);
   };
 
   const toggleMicListening = () => {
@@ -154,7 +176,11 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
           setActiveSignPhrase(out.englishMeaning || out.translatedText);
 
           if (autoSpeakVoiceRef.current && out.translatedText) {
-            speechService.speak(out.translatedText, { lang: out.targetSpeechCode }, true);
+            speechService.speak(
+              out.translatedText,
+              { lang: out.targetSpeechCode, gender: voiceGenderRef.current },
+              true
+            );
           }
 
           onAddMessage({
@@ -206,7 +232,7 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
     setActiveSignPhrase(out.englishMeaning || out.translatedText);
 
     if (autoSpeakVoice && out.translatedText) {
-      speechService.speak(out.translatedText, { lang: out.targetSpeechCode }, true);
+      speechService.speak(out.translatedText, { lang: out.targetSpeechCode, gender: voiceGender }, true);
     }
 
     onAddMessage({
@@ -226,26 +252,38 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
             Live Sign &amp; Speech Bridge
           </h2>
           <p className="text-xs text-slate-400">
-            Two-way Indian Sign Language (1 &amp; 2 hands) to speech/subtitles, and spoken voice to 3D sign animation.
+            Frame-by-frame motion &amp; ISL sentence detection to speech, and voice translation to 3D gloved hand simulation.
           </p>
         </div>
 
-        <button
-          onClick={onClearMessages}
-          className="self-start sm:self-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-rose-400 text-xs font-medium transition-colors cursor-pointer"
-        >
-          <Trash2 className="w-3.5 h-3.5" />
-          <span>Clear History</span>
-        </button>
+        <div className="flex items-center gap-2">
+          {/* Global Male / Female Voice Toggle */}
+          <button
+            onClick={() => setVoiceGender(g => (g === 'female' ? 'male' : 'female'))}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-cyan-300 text-xs font-semibold cursor-pointer"
+            title="Switch speaker voice profile (Male / Female)"
+          >
+            <UserCheck className="w-3.5 h-3.5" />
+            <span>Voice: {voiceGender === 'female' ? 'Female' : 'Male'}</span>
+          </button>
+
+          <button
+            onClick={onClearMessages}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700 text-slate-300 hover:text-rose-400 text-xs font-medium transition-colors cursor-pointer"
+          >
+            <Trash2 className="w-3.5 h-3.5" />
+            <span>Clear History</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        {/* ================= LEFT: SIGN LANGUAGE -> TEXT & AUDIO ================= */}
+        {/* ================= LEFT: SIGN LANGUAGE -> SENTENCE & AUDIO ================= */}
         <div className="space-y-4 rounded-2xl bg-[#090f1d] border border-slate-800 p-5 flex flex-col justify-between">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-white">
-                1. Sign Language to Audio &amp; Subtitle
+                1. Sign Language to Sentence &amp; Audio
               </h3>
 
               <button
@@ -269,16 +307,23 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
             />
 
             <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <div>
-                  <div className="text-[11px] text-slate-400 mb-0.5">Detected ISL Sign</div>
+                  <div className="text-[11px] text-slate-400 mb-0.5">
+                    Frame-Wise Detection
+                    {currentRecognition.motionType && (
+                      <span className="ml-2 px-1.5 py-0.5 rounded bg-cyan-950 text-cyan-300 border border-cyan-800/60 text-[10px]">
+                        {currentRecognition.motionType}
+                      </span>
+                    )}
+                  </div>
                   <div className="text-2xl font-bold text-cyan-300">
                     {currentRecognition.label}
                   </div>
                 </div>
 
                 {currentRecognition.isKnown && (
-                  <span className="px-2.5 py-1 rounded-lg bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-xs font-semibold">
+                  <span className="px-2.5 py-1 rounded-lg bg-emerald-950/80 border border-emerald-500/40 text-emerald-300 text-xs font-semibold shrink-0">
                     {currentRecognition.confidence}% Match
                   </span>
                 )}
@@ -286,30 +331,30 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
 
               <div className="pt-3 border-t border-slate-800 space-y-2">
                 <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span>Live Sign Subtitle:</span>
+                  <span>Sign Sentence Builder:</span>
                   <div className="flex items-center gap-1.5">
                     <button
-                      onClick={() => setSignSentence(p => (p ? p + ' ' : ''))}
+                      onClick={() => setSignTokens(p => [...p, ' '])}
                       className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] flex items-center gap-1 cursor-pointer"
                     >
                       <Space className="w-3 h-3" />
                       <span>Space</span>
                     </button>
                     <button
-                      onClick={() => setSignSentence(p => p.slice(0, -1))}
+                      onClick={() => setSignTokens(p => p.slice(0, -1))}
                       className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 text-[11px] cursor-pointer"
                     >
                       <Delete className="w-3 h-3" />
                     </button>
                     <button
-                      onClick={() => setSignSentence('')}
+                      onClick={() => setSignTokens([])}
                       className="px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] cursor-pointer"
                     >
                       Clear
                     </button>
                     <button
-                      onClick={speakSignSubtitle}
-                      disabled={!signSentence.trim()}
+                      onClick={speakSignSentence}
+                      disabled={!decodedSentence.trim()}
                       className="px-2.5 py-1 rounded bg-cyan-600 hover:bg-cyan-500 disabled:bg-slate-800 disabled:text-slate-600 text-white text-[11px] font-semibold flex items-center gap-1 cursor-pointer"
                     >
                       <Volume2 className="w-3 h-3" />
@@ -318,10 +363,22 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                   </div>
                 </div>
 
-                <div className="min-h-[2.25rem] px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-base font-semibold text-white tracking-wide">
-                  {signSentence || (
+                {/* Sign Token Chips */}
+                {signTokens.length > 0 && (
+                  <div className="flex flex-wrap gap-1">
+                    {signTokens.filter(t => t.trim()).map((tok, i) => (
+                      <span key={i} className="px-2 py-0.5 rounded bg-slate-800 text-cyan-300 text-[11px] font-semibold">
+                        {tok}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {/* Reconstructed English Sentence */}
+                <div className="min-h-[2.4rem] px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-base font-semibold text-white">
+                  {decodedSentence || (
                     <span className="text-slate-500 text-xs font-normal">
-                      Hold an ISL sign steadily to build words &amp; subtitles...
+                      Perform gestures (e.g. Wave for Hello, Good, Morning, Thank you, What, Work)...
                     </span>
                   )}
                 </div>
@@ -330,7 +387,7 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
           </div>
         </div>
 
-        {/* ================= RIGHT: SPEECH -> 3D SIGN VIDEO + SUBTITLES ================= */}
+        {/* ================= RIGHT: SPEECH -> 3D GLOVED SIGN VIDEO + SUBTITLES ================= */}
         <div className="space-y-4 rounded-2xl bg-[#090f1d] border border-slate-800 p-5 flex flex-col justify-between">
           <div className="space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -385,7 +442,7 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                   }`}
                 >
                   {isMicListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-                  <span>{isMicListening ? 'Listening... (Tap to Stop)' : 'Speak Now'}</span>
+                  <span>{isMicListening ? 'Listening (Echo Protected)...' : 'Speak Now'}</span>
                 </button>
 
                 <button
@@ -439,12 +496,12 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                         onClick={() =>
                           speechService.speak(
                             liveTranslation.translatedText,
-                            { lang: liveTranslation.targetSpeechCode },
+                            { lang: liveTranslation.targetSpeechCode, gender: voiceGender },
                             true
                           )
                         }
                         className="p-2 rounded-lg bg-slate-800 hover:bg-cyan-600 text-cyan-300 hover:text-white transition-colors shrink-0 cursor-pointer"
-                        title="Read translation aloud"
+                        title={`Read aloud (${voiceGender} voice)`}
                       >
                         <Volume2 className="w-4 h-4" />
                       </button>
@@ -510,7 +567,7 @@ export const MeetingMode: React.FC<MeetingModeProps> = ({
                 </div>
 
                 <button
-                  onClick={() => speechService.speak(msg.text, undefined, true)}
+                  onClick={() => speechService.speak(msg.text, { gender: voiceGender }, true)}
                   className="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-cyan-400 cursor-pointer shrink-0"
                   title="Read aloud"
                 >

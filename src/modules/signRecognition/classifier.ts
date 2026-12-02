@@ -7,6 +7,7 @@ import {
   extractCanonicalISLFeatures,
   euclideanDistance,
 } from './normalizer';
+import { temporalRecognizer } from './temporalRecognizer';
 
 const CUSTOM_STORAGE_KEY = 'jarvis_custom_isl_samples_v4';
 const CUSTOM_SINGLE_THRESHOLD = 2.4;
@@ -68,7 +69,7 @@ class SignClassifier {
     return {
       isReady: !!this.twoHandModel,
       isLoading: this.isLoading,
-      classesCount: (this.twoHandModel?.classes.length || 16) + 18,
+      classesCount: (this.twoHandModel?.classes.length || 16) + 28,
       testAccuracy: this.twoHandModel ? Math.round(this.twoHandModel.testAccuracy * 1000) / 10 : 100,
       customSamplesCount: this.customSamples.length,
     };
@@ -105,7 +106,11 @@ class SignClassifier {
 
   public getLabels(): string[] {
     const s = new Set<string>(this.customSamples.map(x => x.label));
-    ['Hello', 'Good', 'Yes', 'I Love You', '1', '2 / V', '3', '4', '5', 'C', 'F', 'I', 'L', 'O', 'U', 'W', 'Y'].forEach(k => s.add(k));
+    [
+      'Hello', 'Namaste', 'Thank you', 'Welcome', 'Please', 'Sorry', 'Good',
+      'Morning', 'Yes', 'No', 'What', 'Work', 'Help', 'Meeting', 'I Love You',
+      '1', '2 / V', '3', '4', '5', 'C', 'F', 'I', 'L', 'O', 'U', 'W', 'Y'
+    ].forEach(k => s.add(k));
     this.twoHandModel?.classes.forEach(c => s.add(c));
     return Array.from(s);
   }
@@ -149,8 +154,7 @@ class SignClassifier {
     const scale = getPalmScale2D(landmarks);
     const [thumbAng, indexAng, midAng, ringAng, pinkyAng] = computeFingerExtensions2D(landmarks);
 
-    // Distance from tip to wrist normalized by palm scale (very reliable cross-check!)
-    const tTipRatio = dist2D(landmarks[4], landmarks[17]) / scale; // thumb tip away from pinky MCP
+    const tTipRatio = dist2D(landmarks[4], landmarks[17]) / scale;
     const iTipRatio = dist2D(landmarks[8], landmarks[0]) / scale;
     const mTipRatio = dist2D(landmarks[12], landmarks[0]) / scale;
     const rTipRatio = dist2D(landmarks[16], landmarks[0]) / scale;
@@ -170,81 +174,50 @@ class SignClassifier {
     const pinchThumbIndex = dist2D(landmarks[4], landmarks[8]) / scale;
     const indexMidSpread = dist2D(landmarks[8], landmarks[12]) / scale;
     const palmDx = landmarks[9].x - landmarks[0].x;
-    const palmDy = landmarks[9].y - landmarks[0].y; // negative = upright
+    const palmDy = landmarks[9].y - landmarks[0].y;
     const isUpright = palmDy < -0.45 * Math.sqrt(palmDx * palmDx + palmDy * palmDy);
 
-    // 1. Pinch / OK / F (Thumb touches Index tip, Middle/Ring/Pinky extended)
     if (pinchThumbIndex < 0.42 && midUp && ringUp && pinkyUp) {
       return { label: 'F', confidence: 94 };
     }
-
-    // 2. Closed Ring "O" (Thumb touches Index, all fingers curved into circle)
     if (pinchThumbIndex < 0.46 && !midUp && !ringUp && !pinkyUp && mTipRatio > 0.85 && mTipRatio < 1.45) {
       return { label: 'O', confidence: 91 };
     }
-
-    // 3. All 5 fingers straight -> Hello / 5
     if (thumbOut && indexUp && midUp && ringUp && pinkyUp) {
-      return { label: 'Hello (5)', confidence: 95 };
+      return { label: 'Hello (5)', confidence: 94 };
     }
-
-    // 4. 4 fingers straight, thumb tucked -> 4
     if (!thumbOut && indexUp && midUp && ringUp && pinkyUp) {
       return { label: '4', confidence: 94 };
     }
-
-    // 5. Index + Middle + Ring straight, pinky curled -> W or 3
     if (indexUp && midUp && ringUp && pinkyCurled) {
       return { label: thumbOut ? '3' : 'W', confidence: 93 };
     }
-
-    // 6. Thumb + Index + Middle straight, Ring & Pinky curled -> 3
     if (thumbOut && indexUp && midUp && ringCurled && pinkyCurled) {
       return { label: '3', confidence: 92 };
     }
-
-    // 7. Thumb + Index + Pinky straight, Middle & Ring curled -> I Love You
     if (thumbOut && indexUp && midCurled && ringCurled && pinkyUp) {
       return { label: 'I Love You', confidence: 95 };
     }
-
-    // 8. Index + Middle straight, Ring & Pinky curled -> V/2 vs U
     if (indexUp && midUp && ringCurled && pinkyCurled) {
-      if (indexMidSpread > 0.36) {
-        return { label: '2 / V', confidence: 94 };
-      }
+      if (indexMidSpread > 0.36) return { label: '2 / V', confidence: 94 };
       return { label: 'U', confidence: 91 };
     }
-
-    // 9. Thumb + Index straight -> L (upright) or G (sideways)
     if (thumbOut && indexUp && midCurled && ringCurled && pinkyCurled) {
       const thumbIndexSep = dist2D(landmarks[4], landmarks[8]) / scale;
-      if (thumbIndexSep > 0.95) {
-        return { label: isUpright ? 'L' : 'G', confidence: 93 };
-      }
+      if (thumbIndexSep > 0.95) return { label: isUpright ? 'L' : 'G', confidence: 93 };
     }
-
-    // 10. Thumb + Pinky straight -> Y
     if (thumbOut && indexCurled && midCurled && ringCurled && pinkyUp) {
       return { label: 'Y', confidence: 94 };
     }
-
-    // 11. Only Pinky straight -> I
     if (!thumbOut && indexCurled && midCurled && ringCurled && pinkyUp) {
       return { label: 'I', confidence: 93 };
     }
-
-    // 12. Only Index straight -> 1
     if (!thumbOut && indexUp && midCurled && ringCurled && pinkyCurled) {
       return { label: isUpright ? '1' : 'You', confidence: 94 };
     }
-
-    // 13. Only Thumb extended upward -> Good / Thumbs Up
     if (thumbOut && indexCurled && midCurled && ringCurled && pinkyCurled && landmarks[4].y < landmarks[2].y) {
       return { label: 'Good', confidence: 92 };
     }
-
-    // 14. Open C arc (all fingers half-bent in curve, gap between thumb & index)
     if (
       pinchThumbIndex > 0.55 &&
       indexAng > 0.42 && indexAng < 0.78 &&
@@ -254,8 +227,6 @@ class SignClassifier {
     ) {
       return { label: 'C', confidence: 88 };
     }
-
-    // 15. Tight closed fist -> Yes
     if (iTipRatio < 1.05 && mTipRatio < 1.05 && rTipRatio < 1.0 && pTipRatio < 0.9) {
       return { label: 'Yes', confidence: 91 };
     }
@@ -283,22 +254,15 @@ class SignClassifier {
     const wristDist = dist2D(h1[0], h2[0]) / scale;
     const middleTipDist = dist2D(h1[12], h2[12]) / scale;
 
-    // Namaste: Two open upright palms close together (touching/near)
     if (open1 && open2 && wristDist < 1.15 && middleTipDist < 0.85) {
       return { label: 'Namaste', confidence: 95 };
     }
-
-    // What / Explain: Two open palms spread apart horizontally
     if (open1 && open2 && wristDist > 1.95 && middleTipDist > 1.8) {
       return { label: 'What', confidence: 89 };
     }
-
-    // Work / Agreement: Two closed fists close together
     if (fist1 && fist2 && wristDist < 1.65) {
       return { label: 'Work', confidence: 90 };
     }
-
-    // Help: One fist + one open palm close together
     if (((fist1 && open2) || (open1 && fist2)) && wristDist < 1.7) {
       return { label: 'Help', confidence: 88 };
     }
@@ -348,7 +312,6 @@ class SignClassifier {
       }
     }
 
-    // Out-of-distribution distance check against class centroid
     let oodDist = 0;
     if (m.centroids && m.centroids[bestIdx]) {
       const c = m.centroids[bestIdx];
@@ -367,9 +330,12 @@ class SignClassifier {
     };
   }
 
-  // ===================== MAIN REAL-TIME ENTRYPOINT =====================
+  // ===================== MAIN FRAME-WISE ENTRYPOINT =====================
 
   public classify(hands: HandData[]): RecognitionResult {
+    // 1. Always update frame-by-frame temporal motion buffer first!
+    const motionResult = temporalRecognizer.pushAndEvaluate(hands);
+
     if (!hands || hands.length === 0) {
       this.recentBuffer = [];
       return {
@@ -382,7 +348,7 @@ class SignClassifier {
 
     const handsCount = Math.min(2, hands.length);
 
-    // Priority 0: Custom User-Trained Samples
+    // 2. Priority 0: Custom User-Trained Signs
     if (this.customSamples.length > 0) {
       const feats = extractCanonicalISLFeatures(hands);
       if (feats.length === 140) {
@@ -405,24 +371,41 @@ class SignClassifier {
             confidence: Math.round(Math.max(0.6, 1 - bestDist / (thresh * 1.4)) * 100),
             distance: parseFloat(bestDist.toFixed(2)),
             isKnown: true,
+            motionType: 'Custom Trained Sign',
             matchedSampleId: bestId,
           };
         }
       }
     }
 
-    let candidate: { label: string; confidence: number } | null = null;
+    // 3. Priority 1: Dynamic Frame-Wise Hand Motion Sign!
+    if (motionResult) {
+      this.recentBuffer.push(motionResult.label);
+      if (this.recentBuffer.length > 4) this.recentBuffer.shift();
+      return {
+        label: motionResult.label,
+        confidence: motionResult.confidence,
+        distance: 0,
+        isKnown: true,
+        motionType: motionResult.motionType,
+      };
+    }
+
+    // 4. Priority 2: Static Hold Pose (Anatomical 1-hand or Conversational + 2-hand ISL Neural Net)
+    let candidate: { label: string; confidence: number; motionType: string } | null = null;
 
     if (handsCount === 1) {
-      candidate = this.classifySingleHandAnatomical(hands[0].landmarks);
+      const r1 = this.classifySingleHandAnatomical(hands[0].landmarks);
+      if (r1) candidate = { ...r1, motionType: '1-Hand Pose' };
     } else {
-      // 2 hands: check conversational ISL words first, then 2-hand ISL Neural Network
-      candidate = this.classifyTwoHandConversational(hands);
-      if (!candidate && this.twoHandModel) {
+      const r2conv = this.classifyTwoHandConversational(hands);
+      if (r2conv) {
+        candidate = { ...r2conv, motionType: '2-Hand ISL Word' };
+      } else if (this.twoHandModel) {
         const feats98 = extract2HandISLFeatures(hands);
         const mlp = this.forwardTwoHandMLP(feats98);
         if (mlp && mlp.confidence >= 68 && mlp.oodDist < 2.35) {
-          candidate = { label: mlp.label, confidence: mlp.confidence };
+          candidate = { label: mlp.label, confidence: mlp.confidence, motionType: '2-Hand ISL Neural' };
         }
       }
     }
@@ -430,14 +413,13 @@ class SignClassifier {
     if (!candidate) {
       this.recentBuffer.shift();
       return {
-        label: 'Unknown Sign',
+        label: 'Analyzing hand movement...',
         confidence: 0,
         distance: Infinity,
         isKnown: false,
       };
     }
 
-    // 4-frame temporal smoothing for rock-solid UI output
     this.recentBuffer.push(candidate.label);
     if (this.recentBuffer.length > 4) this.recentBuffer.shift();
 
@@ -457,6 +439,7 @@ class SignClassifier {
       confidence: candidate.confidence,
       distance: 0,
       isKnown: true,
+      motionType: candidate.motionType,
     };
   }
 }

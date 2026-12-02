@@ -40,6 +40,7 @@ export const SignToSpeech: React.FC<SignToSpeechProps> = ({ onAddMessage }) => {
 
   const handleHandsDetected = (detection: HandDetectionResult) => {
     if (detection.hands.length === 0) {
+      signClassifier.classify([]);
       setCurrentSign('No hands detected');
       setConfidence(0);
       setIsKnown(false);
@@ -52,11 +53,11 @@ export const SignToSpeech: React.FC<SignToSpeechProps> = ({ onAddMessage }) => {
     setConfidence(res.confidence);
     setIsKnown(res.isKnown);
 
-    if (res.isKnown && res.label !== 'Unknown Sign') {
+    if (res.isKnown && res.label !== 'Unknown Sign' && !res.label.startsWith('Analyzing')) {
+      const needed = res.motionType?.includes('Motion') ? 3 : 8;
       if (candidateSignRef.current === res.label) {
         candidateCountRef.current += 1;
-        // Require 8 consecutive matching frames (~250ms) to lock
-        if (candidateCountRef.current >= 8) {
+        if (candidateCountRef.current >= needed) {
           triggerSpeechOutput(res.label);
         }
       } else {

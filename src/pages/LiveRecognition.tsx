@@ -52,6 +52,7 @@ export const LiveRecognition: React.FC = () => {
     setCurrentDetection(detection);
 
     if (detection.hands.length === 0) {
+      signClassifier.classify([]);
       setRecognitionResult({
         label: 'No Hands in Frame',
         confidence: 0,

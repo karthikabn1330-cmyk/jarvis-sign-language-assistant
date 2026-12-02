@@ -17,12 +17,12 @@ interface SignAvatar3DProps {
 }
 
 interface FingerRig {
-  root: THREE.Group;    // Knuckle (MCP) pivot
-  pipGroup: THREE.Group;// Middle joint (PIP) pivot
-  dipGroup: THREE.Group;// Tip joint (DIP) pivot
+  root: THREE.Group;
+  pipGroup: THREE.Group;
+  dipGroup: THREE.Group;
 }
 
-interface SculptedHandRig {
+interface GlovedHandRig {
   root: THREE.Group;
   thumb: FingerRig;
   index: FingerRig;
@@ -30,6 +30,8 @@ interface SculptedHandRig {
   ring: FingerRig;
   pinky: FingerRig;
   currentPose: HandFKPose;
+  wristConnector: THREE.Mesh;
+  mountPos: THREE.Vector3;
 }
 
 function clonePose(p: HandFKPose): HandFKPose {
@@ -54,11 +56,7 @@ function lerpPose(cur: HandFKPose, tgt: HandFKPose, alpha: number) {
     cur.rot[i] = lerp(cur.rot[i], tgt.rot[i], alpha);
   }
   const keys: ('thumb' | 'index' | 'middle' | 'ring' | 'pinky')[] = [
-    'thumb',
-    'index',
-    'middle',
-    'ring',
-    'pinky',
+    'thumb', 'index', 'middle', 'ring', 'pinky',
   ];
   for (const k of keys) {
     cur[k].curl = lerp(cur[k].curl, tgt[k].curl, alpha);
@@ -67,59 +65,71 @@ function lerpPose(cur: HandFKPose, tgt: HandFKPose, alpha: number) {
 }
 
 /**
- * Builds one realistic sculpted anatomical 3D human hand using CapsuleGeometry segments,
- * rounded palm body, fleshy thumb pad, wrist stub, and natural fingernail accents.
- * side: 'right' (signer's right hand -> thumb on -X facing viewer) or 'left' (thumb on +X facing viewer)
+ * Enforces strict non-overlapping spatial separation between Right Hand (blue glove)
+ * and Left Hand (emerald glove) so hands never intersect inside each other.
  */
-function buildSculptedHumanHand(
+function enforceNonOverlap(right: HandFKPose, left: HandFKPose) {
+  const dy = Math.abs(right.pos[1] - left.pos[1]);
+  const dz = Math.abs(right.pos[2] - left.pos[2]);
+
+  // Clamp each hand cleanly within its natural workspace side when near same height/depth
+  if (dy < 0.82 && dz < 0.58) {
+    const minSepX = 0.84;
+    const currentSep = left.pos[0] - right.pos[0];
+    if (currentSep < minSepX) {
+      const midX = 0.5 * (right.pos[0] + left.pos[0]);
+      right.pos[0] = Math.min(-0.42, midX - minSepX * 0.5);
+      left.pos[0] = Math.max(0.42, midX + minSepX * 0.5);
+    }
+  }
+}
+
+/**
+ * Builds one ergonomic sculpted gloved 3D hand + anchored wrist/forearm connector
+ */
+function buildGlovedHand(
   side: 'right' | 'left',
-  skinMat: THREE.Material,
-  creaseMat: THREE.Material,
-  nailMat: THREE.Material,
-  cuffMat: THREE.Material
-): SculptedHandRig {
+  scene: THREE.Scene,
+  gloveMat: THREE.Material,
+  gloveAccentMat: THREE.Material,
+  cuffMat: THREE.Material,
+  mountPos: THREE.Vector3
+): GlovedHandRig {
   const mirrorSign = side === 'right' ? 1 : -1;
   const root = new THREE.Group();
 
-  // 1. Wrist & Forearm Stub (grounds orientation clearly as a human hand from front view)
-  const forearmGeo = new THREE.CylinderGeometry(0.24, 0.28, 0.72, 20);
-  const forearm = new THREE.Mesh(forearmGeo, skinMat);
-  forearm.position.set(0, -0.4, 0);
-  forearm.castShadow = true;
-  root.add(forearm);
+  // Wrist collar band directly at hand base
+  const wristBand = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.25, 0.16, 20), cuffMat);
+  wristBand.position.set(0, -0.08, 0);
+  root.add(wristBand);
 
-  const cuffGeo = new THREE.CylinderGeometry(0.29, 0.3, 0.14, 20);
-  const cuff = new THREE.Mesh(cuffGeo, cuffMat);
-  cuff.position.set(0, -0.7, 0);
-  root.add(cuff);
+  // Sculpted Gloved Palm
+  const palmBody = new THREE.Mesh(new THREE.CapsuleGeometry(0.27, 0.44, 12, 20), gloveMat);
+  palmBody.scale.set(1.42, 1.0, 0.55);
+  palmBody.position.set(0, 0.34, 0);
+  palmBody.castShadow = true;
+  root.add(palmBody);
 
-  // 2. Sculpted Anatomical Palm (layered rounded capsules + palm pad + knuckle ridge)
-  const palmCenter = new THREE.Mesh(new THREE.CapsuleGeometry(0.28, 0.44, 12, 20), skinMat);
-  palmCenter.scale.set(1.45, 1.0, 0.56);
-  palmCenter.position.set(0, 0.34, 0);
-  palmCenter.castShadow = true;
-  root.add(palmCenter);
-
-  // Outer hypothenar edge (pinky side cushion)
-  const hypoPad = new THREE.Mesh(new THREE.CapsuleGeometry(0.14, 0.42, 10, 16), skinMat);
-  hypoPad.scale.set(0.95, 1.0, 0.85);
-  hypoPad.position.set(0.28 * mirrorSign, 0.3, 0.02);
+  // Outer edge pad
+  const hypoPad = new THREE.Mesh(new THREE.CapsuleGeometry(0.13, 0.4, 10, 16), gloveMat);
+  hypoPad.scale.set(0.95, 1.0, 0.82);
+  hypoPad.position.set(0.27 * mirrorSign, 0.3, 0.02);
   root.add(hypoPad);
 
-  // Fleshy thumb base pad (thenar eminence)
-  const thenarPad = new THREE.Mesh(new THREE.SphereGeometry(0.21, 18, 18), skinMat);
-  thenarPad.scale.set(1.05, 1.35, 0.88);
-  thenarPad.position.set(-0.26 * mirrorSign, 0.2, 0.08);
+  // Thumb muscle pad
+  const thenarPad = new THREE.Mesh(new THREE.SphereGeometry(0.2, 18, 18), gloveMat);
+  thenarPad.scale.set(1.05, 1.32, 0.86);
+  thenarPad.position.set(-0.25 * mirrorSign, 0.2, 0.08);
   root.add(thenarPad);
 
-  // Subtle palm crease accent
-  const palmBridge = new THREE.Mesh(new THREE.CapsuleGeometry(0.11, 0.56, 8, 16), creaseMat);
-  palmBridge.rotation.z = Math.PI / 2;
-  palmBridge.scale.set(1, 1, 0.72);
-  palmBridge.position.set(0.02 * mirrorSign, 0.64, 0);
-  root.add(palmBridge);
+  // Subtle glove grip / knuckle seam strip
+  const knuckleAccent = new THREE.Mesh(new THREE.CapsuleGeometry(0.1, 0.54, 8, 16), gloveAccentMat);
+  knuckleAccent.rotation.z = Math.PI / 2;
+  knuckleAccent.scale.set(1, 1, 0.72);
+  knuckleAccent.position.set(0.02 * mirrorSign, 0.64, 0.01);
+  root.add(knuckleAccent);
 
-  // Helper to construct a tapered 3-segment sculpted finger
+  // Helper to construct a tapered 3-segment gloved finger
   const makeFinger = (
     basePos: [number, number, number],
     baseRotZ: number,
@@ -131,51 +141,57 @@ function buildSculptedHumanHand(
     mcp.position.set(basePos[0] * mirrorSign, basePos[1], basePos[2]);
     mcp.rotation.z = baseRotZ * mirrorSign;
 
-    const createSegment = (len: number, r: number, addNail: boolean) => {
-      const seg = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 10, 16), skinMat);
+    const createSeg = (len: number, r: number, mat: THREE.Material) => {
+      const seg = new THREE.Mesh(new THREE.CapsuleGeometry(r, len, 10, 16), mat);
       seg.position.y = len * 0.5 + r * 0.2;
       seg.castShadow = true;
       const g = new THREE.Group();
       g.add(seg);
-
-      // Subtle dorsal fingernail plate on tip segment
-      if (addNail) {
-        const nail = new THREE.Mesh(new THREE.BoxGeometry(r * 1.15, len * 0.75, r * 0.35), nailMat);
-        nail.position.set(0, len * 0.75, -r * 0.82);
-        g.add(nail);
-      }
       return g;
     };
 
-    const proxGroup = createSegment(lengths[0], radii[0], false);
-    mcp.add(proxGroup);
+    mcp.add(createSeg(lengths[0], radii[0], gloveMat));
 
     const pipGroup = new THREE.Group();
     pipGroup.position.set(0, lengths[0] + radii[0] * 0.45, 0);
-    const midGroup = createSegment(lengths[1], radii[1], false);
-    pipGroup.add(midGroup);
+    pipGroup.add(createSeg(lengths[1], radii[1], gloveMat));
     mcp.add(pipGroup);
 
     const dipGroup = new THREE.Group();
     dipGroup.position.set(0, lengths[1] + radii[1] * 0.45, 0);
-    const distGroup = createSegment(lengths[2], radii[2], true);
-    dipGroup.add(distGroup);
+    // Distinct subtle accent on glove fingertips for high finger-pose readability
+    dipGroup.add(createSeg(lengths[2], radii[2], gloveAccentMat));
     pipGroup.add(dipGroup);
 
-    // For thumb, rotate slightly inward toward palm so curling looks natural
     if (isThumb) {
-      mcp.rotation.y = 0.55 * mirrorSign;
+      mcp.rotation.y = 0.52 * mirrorSign;
     }
 
     root.add(mcp);
     return { root: mcp, pipGroup, dipGroup };
   };
 
-  const thumb = makeFinger([-0.36, 0.24, 0.12], 0.52, [0.22, 0.2, 0.16], [0.115, 0.1, 0.088], true);
-  const index = makeFinger([-0.27, 0.68, 0.0], 0.08, [0.28, 0.22, 0.17], [0.095, 0.085, 0.075]);
-  const middle = makeFinger([-0.08, 0.72, 0.0], 0.02, [0.32, 0.25, 0.18], [0.098, 0.088, 0.076]);
-  const ring = makeFinger([0.11, 0.69, 0.0], -0.04, [0.29, 0.23, 0.17], [0.092, 0.082, 0.072]);
-  const pinky = makeFinger([0.28, 0.63, 0.0], -0.12, [0.22, 0.17, 0.14], [0.082, 0.074, 0.065]);
+  const thumb = makeFinger([-0.35, 0.24, 0.12], 0.5, [0.22, 0.2, 0.16], [0.112, 0.098, 0.086], true);
+  const index = makeFinger([-0.26, 0.68, 0.0], 0.08, [0.28, 0.22, 0.17], [0.092, 0.082, 0.074]);
+  const middle = makeFinger([-0.08, 0.72, 0.0], 0.02, [0.32, 0.25, 0.18], [0.095, 0.085, 0.076]);
+  const ring = makeFinger([0.1, 0.69, 0.0], -0.04, [0.29, 0.23, 0.17], [0.09, 0.08, 0.07]);
+  const pinky = makeFinger([0.27, 0.63, 0.0], -0.12, [0.22, 0.17, 0.14], [0.08, 0.072, 0.064]);
+
+  // Background-anchored wrist pedestal + arm sleeve connecting mountPos -> hand wrist
+  const mountBase = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.36, 0.12, 24), cuffMat);
+  mountBase.position.copy(mountPos);
+  scene.add(mountBase);
+
+  const mountGlow = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.022, 10, 28), gloveAccentMat);
+  mountGlow.rotation.x = Math.PI / 2;
+  mountGlow.position.set(mountPos.x, mountPos.y + 0.06, mountPos.z);
+  scene.add(mountGlow);
+
+  const wristConnector = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.24, 1, 18), cuffMat);
+  wristConnector.castShadow = true;
+  scene.add(wristConnector);
+
+  scene.add(root);
 
   return {
     root,
@@ -185,10 +201,17 @@ function buildSculptedHumanHand(
     ring,
     pinky,
     currentPose: clonePose(side === 'right' ? REST_RIGHT : REST_LEFT),
+    wristConnector,
+    mountPos,
   };
 }
 
-function applyFKToRig(rig: SculptedHandRig, side: 'right' | 'left') {
+const UP_AXIS = new THREE.Vector3(0, 1, 0);
+const TMP_VEC = new THREE.Vector3();
+const TMP_MID = new THREE.Vector3();
+const TMP_WRIST = new THREE.Vector3();
+
+function applyFKAndAnchorWrist(rig: GlovedHandRig, side: 'right' | 'left') {
   const p = rig.currentPose;
   const mirrorSign = side === 'right' ? 1 : -1;
 
@@ -215,6 +238,16 @@ function applyFKToRig(rig: SculptedHandRig, side: 'right' | 'left') {
   applyFinger(rig.middle, p.middle, 0.01);
   applyFinger(rig.ring, p.ring, -0.04);
   applyFinger(rig.pinky, p.pinky, -0.1);
+
+  // Connect anchored background pedestal directly to moving wrist joint
+  TMP_WRIST.set(p.pos[0], p.pos[1] - 0.08, p.pos[2]);
+  TMP_VEC.subVectors(TMP_WRIST, rig.mountPos);
+  const len = Math.max(0.05, TMP_VEC.length());
+  TMP_MID.addVectors(rig.mountPos, TMP_WRIST).multiplyScalar(0.5);
+  rig.wristConnector.position.copy(TMP_MID);
+  rig.wristConnector.scale.set(1, len, 1);
+  TMP_VEC.normalize();
+  rig.wristConnector.quaternion.setFromUnitVectors(UP_AXIS, TMP_VEC);
 }
 
 export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
@@ -283,8 +316,8 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     scene.background = lightThemeRef.current ? bgLight : bgDark;
 
     const camera = new THREE.PerspectiveCamera(40, width / height, 0.1, 100);
-    camera.position.set(0, 0.05, 4.4);
-    camera.lookAt(0, -0.1, 0);
+    camera.position.set(0, 0.1, 4.7);
+    camera.lookAt(0, -0.25, 0);
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
     renderer.setSize(width, height);
@@ -293,80 +326,63 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
 
-    // Warm studio 3-point lighting for natural human skin shading
-    scene.add(new THREE.AmbientLight(0xffffff, 0.72));
-    const keyLight = new THREE.DirectionalLight(0xfff6ed, 1.05);
-    keyLight.position.set(2.5, 4.5, 5);
+    scene.add(new THREE.AmbientLight(0xffffff, 0.78));
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.05);
+    keyLight.position.set(2.5, 5, 5);
     keyLight.castShadow = true;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdbeafe, 0.45);
-    fillLight.position.set(-4, 1.5, 3);
+    const fillLight = new THREE.DirectionalLight(0xe0f2fe, 0.5);
+    fillLight.position.set(-4, 2, 3);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.3);
+    const rimLight = new THREE.DirectionalLight(0x93c5fd, 0.35);
     rimLight.position.set(0, -2, -4);
     scene.add(rimLight);
 
-    // Subtle desk/floor plane indicator
+    // Anchored stage floor & back grid
     const grid = new THREE.GridHelper(6, 12, 0x94a3b8, 0xcbd5e1);
-    grid.position.y = -1.6;
-    (grid.material as THREE.Material).opacity = 0.25;
+    grid.position.y = -1.45;
+    (grid.material as THREE.Material).opacity = 0.3;
     (grid.material as THREE.Material).transparent = true;
     scene.add(grid);
 
-    const skinMat = new THREE.MeshStandardMaterial({
-      color: 0xeeb99d,
-      roughness: 0.52,
-      metalness: 0.04,
+    // Distinct high-contrast matte ergonomic glove materials
+    const rightGloveMat = new THREE.MeshStandardMaterial({
+      color: 0x2563eb, // Cobalt Blue Glove (Right Hand)
+      roughness: 0.45,
+      metalness: 0.08,
     });
-    const creaseMat = new THREE.MeshStandardMaterial({
-      color: 0xdfa284,
-      roughness: 0.58,
-      metalness: 0.02,
+    const rightAccentMat = new THREE.MeshStandardMaterial({
+      color: 0x60a5fa,
+      roughness: 0.35,
+      metalness: 0.1,
     });
-    const nailMat = new THREE.MeshStandardMaterial({
-      color: 0xf8dcd0,
-      roughness: 0.3,
-      metalness: 0.05,
+
+    const leftGloveMat = new THREE.MeshStandardMaterial({
+      color: 0x059669, // Emerald Green Glove (Left Hand)
+      roughness: 0.45,
+      metalness: 0.08,
     });
+    const leftAccentMat = new THREE.MeshStandardMaterial({
+      color: 0x34d399,
+      roughness: 0.35,
+      metalness: 0.1,
+    });
+
     const cuffMat = new THREE.MeshStandardMaterial({
       color: 0x1e293b,
-      roughness: 0.6,
+      roughness: 0.65,
     });
 
-    const stageGroup = new THREE.Group();
-    scene.add(stageGroup);
+    // Two wrists permanently anchored to background pedestals
+    const rightMount = new THREE.Vector3(-0.88, -1.4, -0.32);
+    const leftMount = new THREE.Vector3(0.88, -1.4, -0.32);
 
-    const rightHandRig = buildSculptedHumanHand('right', skinMat, creaseMat, nailMat, cuffMat);
-    const leftHandRig = buildSculptedHumanHand('left', skinMat, creaseMat, nailMat, cuffMat);
-    stageGroup.add(rightHandRig.root);
-    stageGroup.add(leftHandRig.root);
+    const rightHandRig = buildGlovedHand('right', scene, rightGloveMat, rightAccentMat, cuffMat, rightMount);
+    const leftHandRig = buildGlovedHand('left', scene, leftGloveMat, leftAccentMat, cuffMat, leftMount);
 
     sceneRefs.current = { scene, bgLight, bgDark };
-
-    let isDragging = false;
-    let prevX = 0;
-    let targetRotY = 0;
-
-    const onPointerDown = (e: PointerEvent) => {
-      isDragging = true;
-      prevX = e.clientX;
-    };
-    const onPointerMove = (e: PointerEvent) => {
-      if (!isDragging) return;
-      targetRotY += (e.clientX - prevX) * 0.01;
-      targetRotY = Math.max(-0.85, Math.min(0.85, targetRotY));
-      prevX = e.clientX;
-    };
-    const onPointerUp = () => {
-      isDragging = false;
-    };
-
-    const domEl = renderer.domElement;
-    domEl.addEventListener('pointerdown', onPointerDown);
-    window.addEventListener('pointermove', onPointerMove);
-    window.addEventListener('pointerup', onPointerUp);
 
     const resizeObs = new ResizeObserver(() => {
       if (!container) return;
@@ -400,12 +416,14 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
         const alpha = Math.min(0.24, 0.14 * speedRef.current);
         lerpPose(rightHandRig.currentPose, kf.right, alpha);
         lerpPose(leftHandRig.currentPose, kf.left, alpha);
+
+        // Strictly prevent gloves from overlapping / passing inside each other!
+        enforceNonOverlap(rightHandRig.currentPose, leftHandRig.currentPose);
       }
 
-      applyFKToRig(rightHandRig, 'right');
-      applyFKToRig(leftHandRig, 'left');
+      applyFKAndAnchorWrist(rightHandRig, 'right');
+      applyFKAndAnchorWrist(leftHandRig, 'left');
 
-      stageGroup.rotation.y += (targetRotY - stageGroup.rotation.y) * 0.1;
       renderer.render(scene, camera);
     };
 
@@ -414,9 +432,6 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
     return () => {
       cancelAnimationFrame(animId);
       resizeObs.disconnect();
-      domEl.removeEventListener('pointerdown', onPointerDown);
-      window.removeEventListener('pointermove', onPointerMove);
-      window.removeEventListener('pointerup', onPointerUp);
       renderer.dispose();
     };
   }, []);
@@ -438,12 +453,12 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
           : 'bg-[#090f1d] border-slate-800 text-slate-100'
       }`}
     >
-      {/* 3D Human Dual-Hand Viewport */}
+      {/* 3D Gloved Dual-Hand Viewport */}
       <div className={`relative w-full ${heightClass} overflow-hidden select-none`}>
-        <div ref={containerRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+        <div ref={containerRef} className="w-full h-full" />
 
         {activeStep && (
-          <div className="absolute top-3 left-3 flex items-center gap-2 pointer-events-none">
+          <div className="absolute top-3 left-3 flex flex-col gap-1.5 pointer-events-none">
             <div
               className={`px-3 py-1 rounded-xl backdrop-blur-md border flex items-center gap-2 ${
                 isLightTheme
@@ -457,6 +472,22 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
               </span>
               <span className="text-[10px] px-1.5 py-0.5 rounded bg-cyan-500/15 text-cyan-700 font-semibold">
                 {activeStep.handsCount === 2 ? '2 Hands' : '1 Hand'}
+              </span>
+            </div>
+
+            {/* Glove Color Legend */}
+            <div
+              className={`px-2.5 py-1 rounded-lg backdrop-blur-md border text-[10px] font-semibold flex items-center gap-2.5 w-fit ${
+                isLightTheme
+                  ? 'bg-white/85 border-slate-200 text-slate-700'
+                  : 'bg-slate-950/80 border-slate-700 text-slate-300'
+              }`}
+            >
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-blue-600" /> Right Hand
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-600" /> Left Hand
               </span>
             </div>
           </div>
@@ -550,7 +581,6 @@ export const SignAvatar3D: React.FC<SignAvatar3DProps> = ({
           )}
         </div>
 
-        {/* Clickable Word & Letter Sequence */}
         <div className="flex flex-wrap gap-1 max-h-16 overflow-y-auto pt-1">
           {steps.map((s, idx) => {
             const active = idx === activeStepIdx;

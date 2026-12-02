@@ -31,6 +31,7 @@ export interface RecognitionResult {
   confidence: number;
   distance: number;
   isKnown: boolean;
+  motionType?: string;
   matchedSampleId?: string;
 }
 

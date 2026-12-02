@@ -1,4 +1,7 @@
 // Speech Service encapsulating Web Speech API: SpeechSynthesis (TTS) and SpeechRecognition (STT)
+// Features: Automatic Echo Prevention (pauses STT while TTS speaks + 350ms tail guard) & Male/Female Voice Selection
+
+export type VoiceGender = 'female' | 'male';
 
 export interface TTSOptions {
   rate?: number;
@@ -6,6 +9,7 @@ export interface TTSOptions {
   volume?: number;
   voiceURI?: string;
   lang?: string;
+  gender?: VoiceGender;
 }
 
 export interface ContinuousSpeechSession {
@@ -13,17 +17,44 @@ export interface ContinuousSpeechSession {
   changeLanguage: (newLang: string) => void;
 }
 
+const MALE_VOICE_HINTS = [
+  'male', 'ravi', 'prabhat', 'valluvar', 'madhur', 'mohan', 'hemant',
+  'david', 'mark', 'george', 'daniel', 'rishi', 'aaron', 'guy', 'christopher',
+  'andrew', 'brian', 'ryan', 'eric', 'steffan', 'arjun', 'google uk english male'
+];
+
+const FEMALE_VOICE_HINTS = [
+  'female', 'heera', 'neerja', 'pallavi', 'swara', 'shruti', 'kalpana',
+  'zira', 'hazel', 'susan', 'samantha', 'jenny', 'aria', 'sara', 'lekha',
+  'ananya', 'veena', 'karen', 'moira', 'tessa', 'google uk english female', 'google us english'
+];
+
 class SpeechService {
   private synth: SpeechSynthesis | null = null;
   private lastSpokenText: string = '';
-  private lastSpokenTime: number = 0;
+  private lastSpokenEndTime: number = 0;
   private speechCooldownMs: number = 2200;
+  private isSpeakingTTS: boolean = false;
+  private defaultGender: VoiceGender = 'female';
+
+  // Active STT session hooks for echo suppression
+  private activePauseHook: (() => void) | null = null;
+  private activeResumeHook: (() => void) | null = null;
+  private resumeTimer: number | null = null;
 
   constructor() {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       this.synth = window.speechSynthesis;
       this.synth.getVoices();
     }
+  }
+
+  public setDefaultGender(gender: VoiceGender): void {
+    this.defaultGender = gender;
+  }
+
+  public getDefaultGender(): VoiceGender {
+    return this.defaultGender;
   }
 
   // ===================== TEXT-TO-SPEECH (TTS) =====================
@@ -35,6 +66,57 @@ class SpeechService {
   public getVoices(): SpeechSynthesisVoice[] {
     if (!this.synth) return [];
     return this.synth.getVoices();
+  }
+
+  private pickVoiceForLanguageAndGender(
+    voices: SpeechSynthesisVoice[],
+    targetLang: string,
+    gender: VoiceGender
+  ): { voice: SpeechSynthesisVoice | null; matchedGender: boolean } {
+    if (!voices || voices.length === 0) return { voice: null, matchedGender: false };
+
+    const langLower = targetLang.toLowerCase();
+    const langPrefix = langLower.split('-')[0];
+    const hints = gender === 'male' ? MALE_VOICE_HINTS : FEMALE_VOICE_HINTS;
+
+    const exactLangVoices = voices.filter(v => v.lang.toLowerCase() === langLower);
+    const prefixLangVoices = voices.filter(v => v.lang.toLowerCase().startsWith(langPrefix));
+    const pool = exactLangVoices.length > 0 ? exactLangVoices : prefixLangVoices;
+
+    if (pool.length === 0) return { voice: null, matchedGender: false };
+
+    const gendered = pool.find(v => {
+      const n = v.name.toLowerCase();
+      return hints.some(h => n.includes(h));
+    });
+    if (gendered) return { voice: gendered, matchedGender: true };
+
+    // Fallback: pick natural/Google voice in same language
+    const natural = pool.find(v => v.name.includes('Natural') || v.name.includes('Google')) || pool[0];
+    return { voice: natural, matchedGender: false };
+  }
+
+  /**
+   * Checks whether recognized STT text matches recent TTS speaker output (echo protection)
+   */
+  public isLikelyEcho(transcript: string): boolean {
+    if (this.isSpeakingTTS) return true;
+    const now = Date.now();
+    if (!this.lastSpokenText || now - this.lastSpokenEndTime > 2200) return false;
+
+    const normT = transcript.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+    const normS = this.lastSpokenText.toLowerCase().replace(/[^a-z0-9\s]/g, '').trim();
+    if (!normT || !normS) return false;
+
+    if (normT === normS || normS.includes(normT) || normT.includes(normS)) {
+      return true;
+    }
+
+    // Word overlap ratio check
+    const wordsT = normT.split(/\s+/);
+    const wordsS = new Set(normS.split(/\s+/));
+    const overlap = wordsT.filter(w => wordsS.has(w)).length;
+    return wordsT.length >= 2 && overlap / wordsT.length >= 0.7;
   }
 
   public speak(
@@ -55,7 +137,7 @@ class SpeechService {
       }
 
       const now = Date.now();
-      if (!force && cleanText.toLowerCase() === this.lastSpokenText.toLowerCase() && (now - this.lastSpokenTime) < this.speechCooldownMs) {
+      if (!force && cleanText.toLowerCase() === this.lastSpokenText.toLowerCase() && (now - this.lastSpokenEndTime) < this.speechCooldownMs) {
         resolve(false);
         return;
       }
@@ -63,31 +145,55 @@ class SpeechService {
       this.stop();
 
       const targetLang = options?.lang || 'en-IN';
-      const langPrefix = targetLang.split('-')[0].toLowerCase();
+      const gender = options?.gender || this.defaultGender;
+      const voices = this.synth.getVoices();
+      const { voice, matchedGender } = this.pickVoiceForLanguageAndGender(voices, targetLang, gender);
 
       const utterance = new SpeechSynthesisUtterance(cleanText);
       utterance.rate = options?.rate ?? 1.0;
-      utterance.pitch = options?.pitch ?? 1.0;
       utterance.volume = options?.volume ?? 1.0;
       utterance.lang = targetLang;
 
-      const voices = this.synth.getVoices();
       if (options?.voiceURI) {
         const found = voices.find(v => v.voiceURI === options.voiceURI);
         if (found) utterance.voice = found;
+        utterance.pitch = options?.pitch ?? 1.0;
       } else {
-        const exactVoice = voices.find(v => v.lang.toLowerCase() === targetLang.toLowerCase());
-        const prefixVoice = voices.find(v => v.lang.toLowerCase().startsWith(langPrefix) && (v.name.includes('Google') || v.name.includes('Natural')))
-          || voices.find(v => v.lang.toLowerCase().startsWith(langPrefix));
-        if (exactVoice) utterance.voice = exactVoice;
-        else if (prefixVoice) utterance.voice = prefixVoice;
+        if (voice) utterance.voice = voice;
+        // If OS lacks an explicit male/female voice for this language, adjust pitch clearly
+        if (options?.pitch !== undefined) {
+          utterance.pitch = options.pitch;
+        } else if (!matchedGender) {
+          utterance.pitch = gender === 'male' ? 0.82 : 1.12;
+        } else {
+          utterance.pitch = gender === 'male' ? 0.96 : 1.04;
+        }
       }
 
-      utterance.onend = () => resolve(true);
-      utterance.onerror = () => resolve(false);
-
+      // Pause active microphone input BEFORE audio plays so speakers don't trigger mic!
+      if (this.resumeTimer) {
+        clearTimeout(this.resumeTimer);
+        this.resumeTimer = null;
+      }
+      this.isSpeakingTTS = true;
       this.lastSpokenText = cleanText;
-      this.lastSpokenTime = now;
+      this.activePauseHook?.();
+
+      const finishTTS = (ok: boolean) => {
+        this.isSpeakingTTS = false;
+        this.lastSpokenEndTime = Date.now();
+        // Wait 380ms for room speaker echo to decay before reopening microphone
+        if (this.resumeTimer) clearTimeout(this.resumeTimer);
+        this.resumeTimer = window.setTimeout(() => {
+          if (!this.isSpeakingTTS) {
+            this.activeResumeHook?.();
+          }
+        }, 380);
+        resolve(ok);
+      };
+
+      utterance.onend = () => finishTTS(true);
+      utterance.onerror = () => finishTTS(false);
 
       this.synth.speak(utterance);
     });
@@ -109,6 +215,7 @@ class SpeechService {
     if (this.synth) {
       this.synth.cancel();
     }
+    this.isSpeakingTTS = false;
   }
 
   public repeat(): void {
@@ -117,17 +224,13 @@ class SpeechService {
     }
   }
 
-  // ===================== ROBUST SPEECH-TO-TEXT SESSION =====================
+  // ===================== ECHO-SAFE SPEECH-TO-TEXT SESSION =====================
 
   public isSTTAvailable(): boolean {
     if (typeof window === 'undefined') return false;
     return !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
   }
 
-  /**
-   * Starts a clean continuous speech recognition session that never blinks on rapid failures
-   * and instantiates fresh SpeechRecognition objects on natural browser pauses.
-   */
   public startContinuousSession(
     initialLang: string,
     callbacks: {
@@ -144,6 +247,7 @@ class SpeechService {
     const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     let activeLang = initialLang;
     let stoppedByUser = false;
+    let pausedForTTS = false;
     let currentRec: any = null;
     let restartTimer: number | null = null;
     let lastStartTime = 0;
@@ -151,7 +255,7 @@ class SpeechService {
     let fatalErrorOccurred = false;
 
     const launchInstance = () => {
-      if (stoppedByUser || fatalErrorOccurred) return;
+      if (stoppedByUser || fatalErrorOccurred || pausedForTTS) return;
 
       try {
         const rec = new SpeechRecognition();
@@ -163,15 +267,18 @@ class SpeechService {
         lastStartTime = Date.now();
 
         rec.onstart = () => {
-          if (stoppedByUser) {
-            try { rec.stop(); } catch {}
+          if (stoppedByUser || pausedForTTS) {
+            try { rec.abort(); } catch {}
             return;
           }
           callbacks.onStateChange(true);
         };
 
         rec.onresult = (event: any) => {
-          rapidFailures = 0; // Healthy audio received
+          // Ignore any audio captured while TTS is playing or echo guard is active
+          if (pausedForTTS || this.isSpeakingTTS) return;
+
+          rapidFailures = 0;
           let interimTranscript = '';
           let finalTranscript = '';
 
@@ -184,41 +291,37 @@ class SpeechService {
             }
           }
 
-          if (finalTranscript.trim()) {
-            callbacks.onResult(finalTranscript.trim(), true);
+          const finalClean = finalTranscript.trim();
+          const interimClean = interimTranscript.trim();
+
+          if (finalClean && !this.isLikelyEcho(finalClean)) {
+            callbacks.onResult(finalClean, true);
           }
-          if (interimTranscript.trim()) {
-            callbacks.onResult(interimTranscript.trim(), false);
+          if (interimClean && !this.isLikelyEcho(interimClean)) {
+            callbacks.onResult(interimClean, false);
           }
         };
 
         rec.onerror = (event: any) => {
           const code = event?.error || 'unknown';
-          if (code === 'no-speech') {
-            // Normal silence pause
-            return;
-          }
-          if (code === 'aborted' && stoppedByUser) {
-            return;
-          }
+          if (code === 'no-speech') return;
+          if (code === 'aborted' && (stoppedByUser || pausedForTTS)) return;
 
           let errText = '';
           let isFatal = false;
 
           if (code === 'not-allowed' || code === 'service-not-allowed') {
-            errText = 'Microphone permission denied. Click the lock/site icon in the address bar and allow Microphone.';
+            errText = 'Microphone permission denied. Please allow Microphone access in your browser.';
             isFatal = true;
           } else if (code === 'audio-capture') {
-            errText = 'No microphone detected or microphone is in use by another app.';
+            errText = 'No microphone detected or microphone is busy.';
             isFatal = true;
           } else if (code === 'network') {
-            errText = 'Browser speech service could not connect (network error). Ensure Chrome/Edge has internet access, or type text below.';
+            errText = 'Browser speech service could not connect (network error). Ensure Chrome/Edge has internet access.';
             isFatal = true;
           } else if (code === 'language-not-supported') {
-            errText = `Speech recognition language "${activeLang}" is not supported by this browser. Try English (India) or Hindi/Tamil.`;
+            errText = `Speech language "${activeLang}" is not supported by this browser.`;
             isFatal = true;
-          } else {
-            errText = `Speech recognition paused (${code}).`;
           }
 
           if (isFatal) {
@@ -234,6 +337,10 @@ class SpeechService {
             callbacks.onStateChange(false);
             return;
           }
+          // If intentionally paused for TTS audio output, stay silently paused until resume hook!
+          if (pausedForTTS) {
+            return;
+          }
 
           const elapsed = Date.now() - lastStartTime;
           if (elapsed < 900) {
@@ -243,18 +350,16 @@ class SpeechService {
           }
 
           if (rapidFailures >= 2) {
-            // Stop blinking! Report the issue clearly instead of looping forever.
             fatalErrorOccurred = true;
             stoppedByUser = true;
             callbacks.onStateChange(false);
-            callbacks.onError('Browser speech recognition stopped immediately. Check microphone access in Chrome/Edge or disable ad/privacy blockers.');
+            callbacks.onError('Speech recognition stopped immediately. Check Chrome/Edge microphone permissions.');
             return;
           }
 
-          // Natural Chrome continuous segment timeout -> create fresh instance seamlessly
           if (restartTimer) clearTimeout(restartTimer);
           restartTimer = window.setTimeout(() => {
-            if (!stoppedByUser && !fatalErrorOccurred) {
+            if (!stoppedByUser && !fatalErrorOccurred && !pausedForTTS) {
               launchInstance();
             }
           }, 180);
@@ -268,11 +373,31 @@ class SpeechService {
       }
     };
 
+    // Register echo guard hooks
+    this.activePauseHook = () => {
+      pausedForTTS = true;
+      if (restartTimer) clearTimeout(restartTimer);
+      if (currentRec) {
+        try { currentRec.abort(); } catch {}
+        currentRec = null;
+      }
+    };
+
+    this.activeResumeHook = () => {
+      if (stoppedByUser || fatalErrorOccurred) return;
+      pausedForTTS = false;
+      rapidFailures = 0;
+      launchInstance();
+    };
+
     launchInstance();
 
     return {
       stop: () => {
         stoppedByUser = true;
+        pausedForTTS = false;
+        this.activePauseHook = null;
+        this.activeResumeHook = null;
         if (restartTimer) clearTimeout(restartTimer);
         if (currentRec) {
           try { currentRec.abort(); } catch {}
@@ -290,7 +415,7 @@ class SpeechService {
           try { currentRec.abort(); } catch {}
           currentRec = null;
         }
-        if (!stoppedByUser) {
+        if (!stoppedByUser && !pausedForTTS) {
           restartTimer = window.setTimeout(launchInstance, 150);
         }
       },

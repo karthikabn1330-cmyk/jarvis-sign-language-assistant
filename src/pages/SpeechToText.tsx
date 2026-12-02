@@ -10,8 +10,9 @@ import {
   Volume2,
   VolumeX,
   Video,
+  UserCheck,
 } from 'lucide-react';
-import { speechService, ContinuousSpeechSession } from '../services/speechService';
+import { speechService, ContinuousSpeechSession, VoiceGender } from '../services/speechService';
 import { translationService, SUPPORTED_LANGUAGES, TranslationOutput } from '../services/translationService';
 import { ActivePage, ConversationMessage } from '../types';
 
@@ -28,6 +29,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
 }) => {
   const [sourceLanguage, setSourceLanguage] = useState<string>('ta-IN');
   const [targetLanguage, setTargetLanguage] = useState<string>('en-IN');
+  const [voiceGender, setVoiceGender] = useState<VoiceGender>('female');
   const [isListening, setIsListening] = useState<boolean>(false);
   const [autoSpeakTranslation, setAutoSpeakTranslation] = useState<boolean>(false);
   const [liveTranscript, setLiveTranscript] = useState<string>('');
@@ -45,8 +47,14 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
   sourceLangRef.current = sourceLanguage;
   const autoSpeakRef = useRef(autoSpeakTranslation);
   autoSpeakRef.current = autoSpeakTranslation;
+  const voiceGenderRef = useRef<VoiceGender>(voiceGender);
+  voiceGenderRef.current = voiceGender;
 
   const isApiSupported = speechService.isSTTAvailable();
+
+  useEffect(() => {
+    speechService.setDefaultGender(voiceGender);
+  }, [voiceGender]);
 
   useEffect(() => {
     return () => {
@@ -63,7 +71,11 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
     setLiveResult(null);
 
     if (autoSpeakRef.current && res.translatedText) {
-      speechService.speak(res.translatedText, { lang: res.targetSpeechCode }, true);
+      speechService.speak(
+        res.translatedText,
+        { lang: res.targetSpeechCode, gender: voiceGenderRef.current },
+        true
+      );
     }
 
     onAddMessage({
@@ -140,7 +152,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
   };
 
   const speakTranslated = (text: string, langCode: string) => {
-    speechService.speak(text, { lang: langCode }, true);
+    speechService.speak(text, { lang: langCode, gender: voiceGender }, true);
   };
 
   const copyToClipboard = (text: string, index: number) => {
@@ -161,7 +173,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
           Multilingual Voice &amp; Text Translator
         </h2>
         <p className="text-xs text-slate-400">
-          Live speech transcription across Indian &amp; global languages with English pronunciation alphabets underneath and optional audio playback.
+          Echo-protected speech translation across Indian &amp; global languages with English pronunciation alphabets underneath and Male/Female audio playback.
         </p>
       </div>
 
@@ -169,12 +181,12 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
         <div className="p-4 rounded-xl bg-amber-950/40 border border-amber-500/40 flex items-start gap-3">
           <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
           <div className="text-xs text-amber-200">
-            Live microphone speech recognition requires Google Chrome or Microsoft Edge. You can still type in the box below to translate.
+            Live microphone speech recognition requires Google Chrome or Microsoft Edge. You can still type below to translate.
           </div>
         </div>
       )}
 
-      {/* Language Pair + Speaker Controls */}
+      {/* Language Pair + Speaker + Voice Gender Controls */}
       <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 flex flex-wrap items-center justify-between gap-4">
         <div className="flex flex-wrap items-center gap-2">
           <Languages className="w-4 h-4 text-cyan-400 shrink-0" />
@@ -211,7 +223,18 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
           </select>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Male / Female Voice Toggle */}
+          <button
+            onClick={() => setVoiceGender(g => (g === 'female' ? 'male' : 'female'))}
+            className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 border border-slate-700 text-cyan-300 text-xs font-semibold transition-colors cursor-pointer"
+            title="Switch between Female and Male translated voice"
+          >
+            <UserCheck className="w-4 h-4" />
+            <span>{voiceGender === 'female' ? 'Female Voice' : 'Male Voice'}</span>
+          </button>
+
+          {/* Auto-Speaker Toggle (Echo-Safe: pauses mic while speaking) */}
           <button
             onClick={() => setAutoSpeakTranslation(prev => !prev)}
             className={`flex items-center gap-2 px-3 py-2 rounded-xl border text-xs font-medium transition-all cursor-pointer ${
@@ -219,14 +242,14 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
                 ? 'bg-emerald-950/80 border-emerald-500/40 text-emerald-300'
                 : 'bg-slate-950 border-slate-800 text-slate-400 hover:text-slate-200'
             }`}
-            title="When OFF, translates to text only. Click Speaker icon on any message to hear it."
+            title="When ON, pauses mic while speaking translation so your own speaker audio is never re-captured."
           >
             {autoSpeakTranslation ? (
               <Volume2 className="w-4 h-4 text-emerald-400" />
             ) : (
               <VolumeX className="w-4 h-4" />
             )}
-            <span>{autoSpeakTranslation ? 'Auto-Speaker On' : 'Text Only (Speaker Off)'}</span>
+            <span>{autoSpeakTranslation ? 'Auto-Speaker On' : 'Text Only'}</span>
           </button>
 
           <button
@@ -264,7 +287,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
           <div className="flex items-center justify-between text-xs">
             <span className="inline-flex items-center gap-2 text-cyan-300 font-semibold">
               <span className="w-2.5 h-2.5 rounded-full bg-cyan-400 animate-ping" />
-              Listening ({SUPPORTED_LANGUAGES.find(l => l.code === sourceLanguage)?.name})
+              Listening ({SUPPORTED_LANGUAGES.find(l => l.code === sourceLanguage)?.name}) &bull; Echo Protection Active
             </span>
           </div>
 
@@ -300,7 +323,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
                 <button
                   onClick={() => speakTranslated(liveResult.translatedText, liveResult.targetSpeechCode)}
                   className="p-2 rounded-lg bg-slate-800 hover:bg-cyan-600 text-cyan-300 hover:text-white cursor-pointer shrink-0"
-                  title="Speak translation"
+                  title={`Speak (${voiceGender} voice)`}
                 >
                   <Volume2 className="w-4 h-4" />
                 </button>
@@ -381,7 +404,7 @@ export const SpeechToText: React.FC<SpeechToTextProps> = ({
                   <button
                     onClick={() => speakTranslated(item.translatedText, item.targetSpeechCode)}
                     className="p-2 rounded-lg bg-slate-800 hover:bg-cyan-600 text-cyan-300 hover:text-white transition-colors cursor-pointer"
-                    title={`Speak in ${item.targetName}`}
+                    title={`Speak in ${item.targetName} (${voiceGender} voice)`}
                   >
                     <Volume2 className="w-4 h-4" />
                   </button>
