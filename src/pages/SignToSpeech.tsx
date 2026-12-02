@@ -99,15 +99,11 @@ export const SignToSpeech: React.FC<SignToSpeechProps> = ({ onAddMessage }) => {
     <div className="space-y-6 max-w-7xl mx-auto pb-12">
       {/* Title */}
       <div className="border-b border-slate-800/80 pb-4">
-        <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-emerald-950/80 border border-emerald-500/30 text-emerald-300 text-xs font-mono font-semibold mb-1">
-          <Volume2 className="w-3.5 h-3.5" />
-          <span>COMMUNICATION FLOW 1</span>
-        </div>
         <h2 className="text-2xl font-bold text-white tracking-tight">
-          Sign Language to Speech Synthesis
+          Sign Language to Speech &amp; Audio
         </h2>
         <p className="text-xs text-slate-400">
-          Continuous camera gesture stream &bull; Hand landmark extraction &bull; Classifier inference &bull; Audio vocalization.
+          Real-time 1-hand and 2-hand ISL gesture recognition with instant spoken audio output.
         </p>
       </div>
 
@@ -151,7 +147,7 @@ export const SignToSpeech: React.FC<SignToSpeechProps> = ({ onAddMessage }) => {
             <div className="flex items-center justify-between">
               <h3 className="text-sm font-bold text-slate-200 flex items-center gap-2">
                 <Volume2 className="w-4 h-4 text-emerald-400" />
-                <span>Vocalizer Execution Core</span>
+                <span>Audio Output Controls</span>
               </h3>
               <label className="flex items-center gap-1.5 text-xs text-slate-300 cursor-pointer">
                 <input

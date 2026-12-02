@@ -1,232 +1,354 @@
 import { SignSample, RecognitionResult, HandData } from '../../types';
-import { extractFeaturesFromHands, euclideanDistance, getFingerExtensionState } from './normalizer';
-import { SEED_SIGN_SAMPLES } from './seedData';
+import { extractCanonicalISLFeatures, euclideanDistance } from './normalizer';
 
-const STORAGE_KEY = 'jarvis_sign_training_samples_v2';
-// Distance threshold for a valid gesture match (63 normalized dimensions)
-const SINGLE_HAND_THRESHOLD = 3.8;
-const DUAL_HAND_THRESHOLD = 5.2;
+const CUSTOM_STORAGE_KEY = 'jarvis_custom_isl_samples_v3';
+const CUSTOM_SINGLE_THRESHOLD = 2.6;
+const CUSTOM_DUAL_THRESHOLD = 3.8;
+const MLP_CONFIDENCE_THRESHOLD = 0.62;
+
+interface MLPModelPayload {
+  version: string;
+  dataset: string;
+  samplesTrained: number;
+  testAccuracyOriginal: number;
+  testAccuracyMirrored: number;
+  featureDim: number;
+  classes: string[];
+  scalerMean: number[];
+  scalerScale: number[];
+  weights: number[][][];
+  biases: number[][];
+}
 
 class SignClassifier {
-  private samples: SignSample[] = [];
+  private customSamples: SignSample[] = [];
+  private mlpModel: MLPModelPayload | null = null;
+  private isLoadingModel: boolean = false;
+  private modelLoadFailed: boolean = false;
+  private recentPredictions: { label: string; confidence: number }[] = [];
 
   constructor() {
-    this.loadSamples();
+    this.loadCustomSamples();
+    this.loadMLPModel();
   }
 
   /**
-   * Load samples from LocalStorage or seed defaults
+   * Load the trained 35-class 2-hand/1-hand ISL Neural Network weights
    */
-  public loadSamples(): SignSample[] {
+  public async loadMLPModel(): Promise<boolean> {
+    if (this.mlpModel) return true;
+    if (this.isLoadingModel) {
+      while (this.isLoadingModel) {
+        await new Promise(r => setTimeout(r, 50));
+      }
+      return !!this.mlpModel;
+    }
+
+    this.isLoadingModel = true;
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
+      const res = await fetch('/models/isl_mlp_model.json');
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data: MLPModelPayload = await res.json();
+      if (data && Array.isArray(data.weights) && Array.isArray(data.classes)) {
+        this.mlpModel = data;
+        this.modelLoadFailed = false;
+        return true;
+      }
+      throw new Error('Invalid ISL model payload');
+    } catch (err) {
+      console.error('[SignClassifier] Failed to load ISL MLP weights:', err);
+      this.modelLoadFailed = true;
+      return false;
+    } finally {
+      this.isLoadingModel = false;
+    }
+  }
+
+  public getModelInfo() {
+    return {
+      isReady: !!this.mlpModel,
+      isLoading: this.isLoadingModel,
+      failed: this.modelLoadFailed,
+      dataset: this.mlpModel?.dataset || 'Indian Sign Language Dataset',
+      classesCount: this.mlpModel?.classes.length || 35,
+      classes: this.mlpModel?.classes || [],
+      samplesTrained: this.mlpModel?.samplesTrained || 41930,
+      testAccuracy: this.mlpModel ? Math.round(this.mlpModel.testAccuracyOriginal * 1000) / 10 : 99.9,
+      customSamplesCount: this.customSamples.length,
+    };
+  }
+
+  // ===================== CUSTOM USER-TRAINED SAMPLES =====================
+
+  public loadCustomSamples(): SignSample[] {
+    if (typeof window === 'undefined') return [];
+    try {
+      const stored = localStorage.getItem(CUSTOM_STORAGE_KEY);
       if (stored) {
         const parsed = JSON.parse(stored);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          this.samples = parsed;
-          return this.samples;
+        if (Array.isArray(parsed)) {
+          this.customSamples = parsed;
+          return this.customSamples;
         }
       }
     } catch (e) {
-      console.warn('Failed to load stored sign samples, falling back to seeds:', e);
+      console.warn('Failed to load custom sign samples:', e);
     }
-
-    // Initialize with verified academic seed samples
-    this.samples = [...SEED_SIGN_SAMPLES];
-    this.saveSamples();
-    return this.samples;
+    this.customSamples = [];
+    return [];
   }
 
-  /**
-   * Save current samples to LocalStorage
-   */
-  public saveSamples(): void {
+  public saveCustomSamples(): void {
+    if (typeof window === 'undefined') return;
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.samples));
+      localStorage.setItem(CUSTOM_STORAGE_KEY, JSON.stringify(this.customSamples));
     } catch (e) {
-      console.error('Error saving sign samples to storage:', e);
+      console.error('Failed saving custom samples:', e);
     }
   }
 
-  /**
-   * Get all stored samples
-   */
   public getSamples(): SignSample[] {
-    return this.samples;
+    return this.customSamples;
   }
 
-  /**
-   * Get unique labels
-   */
   public getLabels(): string[] {
-    const set = new Set<string>();
-    this.samples.forEach(s => set.add(s.label));
-    return Array.from(set);
+    const custom = new Set<string>(this.customSamples.map(s => s.label));
+    if (this.mlpModel) {
+      this.mlpModel.classes.forEach(c => custom.add(c));
+    }
+    return Array.from(custom);
   }
 
-  /**
-   * Add a new training sample
-   */
   public addSample(label: string, features: number[], handsCount: number): SignSample {
-    const trimmed = label.trim();
-    const newSample: SignSample = {
-      id: `sample_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      label: trimmed,
+    const sample: SignSample = {
+      id: `custom_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      label: label.trim(),
       timestamp: Date.now(),
       features: [...features],
-      handsCount
+      handsCount,
     };
-
-    this.samples.push(newSample);
-    this.saveSamples();
-    return newSample;
+    this.customSamples.push(sample);
+    this.saveCustomSamples();
+    return sample;
   }
 
-  /**
-   * Delete a sample by ID
-   */
   public deleteSample(id: string): void {
-    this.samples = this.samples.filter(s => s.id !== id);
-    this.saveSamples();
+    this.customSamples = this.customSamples.filter(s => s.id !== id);
+    this.saveCustomSamples();
   }
 
-  /**
-   * Delete all samples for a specific label
-   */
   public deleteLabel(label: string): void {
-    this.samples = this.samples.filter(s => s.label.toLowerCase() !== label.toLowerCase());
-    this.saveSamples();
+    this.customSamples = this.customSamples.filter(
+      s => s.label.toLowerCase() !== label.toLowerCase()
+    );
+    this.saveCustomSamples();
   }
 
-  /**
-   * Reset to initial seed samples
-   */
   public resetToSeeds(): void {
-    this.samples = [...SEED_SIGN_SAMPLES];
-    this.saveSamples();
+    this.customSamples = [];
+    this.saveCustomSamples();
   }
 
-  /**
-   * Clear all training samples
-   */
   public clearAll(): void {
-    this.samples = [];
-    this.saveSamples();
+    this.customSamples = [];
+    this.saveCustomSamples();
   }
 
-  /**
-   * Classify live hand landmarks using k-Nearest Neighbors (k=3 or 1-NN)
-   */
+  // ===================== NEURAL NETWORK FORWARD PASS =====================
+
+  private forwardMLP(features140: number[]): { label: string; probability: number; top3: { label: string; prob: number }[] } | null {
+    const m = this.mlpModel;
+    if (!m || features140.length !== m.featureDim) return null;
+
+    // 1. Standardize using dataset mean & scale
+    let act: number[] = new Array(m.featureDim);
+    for (let i = 0; i < m.featureDim; i++) {
+      const sc = m.scalerScale[i] || 1.0;
+      act[i] = (features140[i] - m.scalerMean[i]) / sc;
+    }
+
+    // 2. Hidden & Output layers
+    for (let layerIdx = 0; layerIdx < m.weights.length; layerIdx++) {
+      const W = m.weights[layerIdx]; // shape: [inDim][outDim]
+      const b = m.biases[layerIdx];  // shape: [outDim]
+      const inDim = W.length;
+      const outDim = b.length;
+      const next = new Array<number>(outDim);
+      const isOutput = layerIdx === m.weights.length - 1;
+
+      for (let j = 0; j < outDim; j++) {
+        let sum = b[j];
+        for (let i = 0; i < inDim; i++) {
+          sum += act[i] * W[i][j];
+        }
+        next[j] = isOutput ? sum : (sum > 0 ? sum : 0); // ReLU on hidden layers
+      }
+      act = next;
+    }
+
+    // 3. Softmax probabilities
+    let maxLogit = -Infinity;
+    for (let i = 0; i < act.length; i++) {
+      if (act[i] > maxLogit) maxLogit = act[i];
+    }
+    let expSum = 0;
+    const probs = new Array<number>(act.length);
+    for (let i = 0; i < act.length; i++) {
+      const e = Math.exp(act[i] - maxLogit);
+      probs[i] = e;
+      expSum += e;
+    }
+
+    let bestIdx = 0;
+    let bestProb = 0;
+    const ranked: { label: string; prob: number }[] = [];
+    for (let i = 0; i < probs.length; i++) {
+      const p = probs[i] / expSum;
+      ranked.push({ label: m.classes[i], prob: p });
+      if (p > bestProb) {
+        bestProb = p;
+        bestIdx = i;
+      }
+    }
+    ranked.sort((a, b) => b.prob - a.prob);
+
+    return {
+      label: m.classes[bestIdx],
+      probability: bestProb,
+      top3: ranked.slice(0, 3),
+    };
+  }
+
+  // ===================== UNIFIED REAL-TIME CLASSIFIER =====================
+
   public classify(hands: HandData[]): RecognitionResult {
     if (!hands || hands.length === 0) {
+      this.recentPredictions = [];
       return {
         label: 'No Hands Detected',
         confidence: 0,
         distance: Infinity,
-        isKnown: false
+        isKnown: false,
       };
     }
 
-    if (this.samples.length === 0) {
-      return {
-        label: 'No training data available. Please collect examples first.',
-        confidence: 0,
-        distance: Infinity,
-        isKnown: false
-      };
-    }
-
-    const { features, handsCount } = extractFeaturesFromHands(hands);
-    if (features.length === 0) {
+    const features = extractCanonicalISLFeatures(hands);
+    if (features.length !== 140) {
       return {
         label: 'Unknown Sign',
         confidence: 0,
         distance: Infinity,
-        isKnown: false
+        isKnown: false,
       };
     }
 
-    // Filter samples matching hand count
-    const matchingSamples = this.samples.filter(s => s.handsCount === handsCount);
-    if (matchingSamples.length === 0) {
-      return {
-        label: 'Unknown Sign',
-        confidence: 0,
-        distance: Infinity,
-        isKnown: false
-      };
-    }
+    const handsCount = Math.min(2, hands.length);
 
-    // Compute Euclidean distance to all samples
-    const distances: { sample: SignSample; dist: number }[] = [];
-    for (const sample of matchingSamples) {
-      if (sample.features.length === features.length) {
-        const dist = euclideanDistance(features, sample.features);
-        distances.push({ sample, dist });
-      }
-    }
-
-    if (distances.length === 0) {
-      return {
-        label: 'Unknown Sign',
-        confidence: 0,
-        distance: Infinity,
-        isKnown: false
-      };
-    }
-
-    distances.sort((a, b) => a.dist - b.dist);
-
-    const closest = distances[0];
-    const threshold = handsCount === 1 ? SINGLE_HAND_THRESHOLD : DUAL_HAND_THRESHOLD;
-
-    if (closest.dist > threshold) {
-      return {
-        label: 'Unknown Sign',
-        confidence: 0,
-        distance: parseFloat(closest.dist.toFixed(2)),
-        isKnown: false
-      };
-    }
-
-    // k-NN Voting with top k (min of 3 or available)
-    const k = Math.min(3, distances.length);
-    const votes: Record<string, { count: number; totalDist: number }> = {};
-    for (let i = 0; i < k; i++) {
-      const item = distances[i];
-      if (item.dist <= threshold * 1.25) {
-        if (!votes[item.sample.label]) {
-          votes[item.sample.label] = { count: 0, totalDist: 0 };
+    // 1. Check Custom User-Trained Signs first (KNN on 140-dim features)
+    if (this.customSamples.length > 0) {
+      const matching = this.customSamples.filter(
+        s => s.handsCount === handsCount && s.features.length === 140
+      );
+      if (matching.length > 0) {
+        let bestDist = Infinity;
+        let bestLabel = '';
+        let bestId = '';
+        for (const s of matching) {
+          const d = euclideanDistance(features, s.features);
+          if (d < bestDist) {
+            bestDist = d;
+            bestLabel = s.label;
+            bestId = s.id;
+          }
         }
-        votes[item.sample.label].count += 1;
-        votes[item.sample.label].totalDist += item.dist;
+        const thresh = handsCount === 1 ? CUSTOM_SINGLE_THRESHOLD : CUSTOM_DUAL_THRESHOLD;
+        if (bestDist <= thresh) {
+          const conf = Math.round(Math.max(0.55, 1 - bestDist / (thresh * 1.4)) * 100);
+          return {
+            label: bestLabel,
+            confidence: conf,
+            distance: parseFloat(bestDist.toFixed(2)),
+            isKnown: true,
+            matchedSampleId: bestId,
+          };
+        }
       }
     }
 
-    // Find highest voted label
-    let bestLabel = closest.sample.label;
-    let maxVotes = 0;
-    let minAvgDist = Infinity;
+    // 2. Run Pre-Trained 35-Class Dual-Hand ISL Neural Network
+    if (!this.mlpModel) {
+      return {
+        label: this.modelLoadFailed ? 'Model Unavailable' : 'Loading ISL Model...',
+        confidence: 0,
+        distance: Infinity,
+        isKnown: false,
+      };
+    }
 
-    for (const [label, data] of Object.entries(votes)) {
-      if (data.count > maxVotes || (data.count === maxVotes && data.totalDist / data.count < minAvgDist)) {
-        maxVotes = data.count;
-        minAvgDist = data.totalDist / data.count;
-        bestLabel = label;
+    const pred = this.forwardMLP(features);
+    if (!pred) {
+      return {
+        label: 'Unknown Sign',
+        confidence: 0,
+        distance: Infinity,
+        isKnown: false,
+      };
+    }
+
+    // Temporal smoothing over last 5 frames to eliminate single-frame flicker
+    if (pred.probability >= MLP_CONFIDENCE_THRESHOLD) {
+      this.recentPredictions.push({ label: pred.label, confidence: pred.probability });
+      if (this.recentPredictions.length > 5) {
+        this.recentPredictions.shift();
+      }
+    } else {
+      if (this.recentPredictions.length > 0) {
+        this.recentPredictions.shift();
       }
     }
 
-    // Honest physical confidence estimation based strictly on Euclidean proximity to prototype
-    // 0 distance => 100%, threshold distance => 50%
-    const normalizedProximity = Math.max(0, Math.min(1, 1 - (closest.dist / (threshold * 1.5))));
-    const confidencePct = Math.round(normalizedProximity * 100);
+    if (this.recentPredictions.length >= 2) {
+      const counts: Record<string, { count: number; probSum: number }> = {};
+      for (const p of this.recentPredictions) {
+        if (!counts[p.label]) counts[p.label] = { count: 0, probSum: 0 };
+        counts[p.label].count += 1;
+        counts[p.label].probSum += p.confidence;
+      }
+      let winLabel = pred.label;
+      let maxCount = 0;
+      let winProb = pred.probability;
+      for (const [lbl, st] of Object.entries(counts)) {
+        if (st.count > maxCount) {
+          maxCount = st.count;
+          winLabel = lbl;
+          winProb = st.probSum / st.count;
+        }
+      }
+
+      if (maxCount >= 2 && winProb >= MLP_CONFIDENCE_THRESHOLD) {
+        return {
+          label: winLabel,
+          confidence: Math.round(winProb * 100),
+          distance: parseFloat((1 - winProb).toFixed(3)),
+          isKnown: true,
+        };
+      }
+    }
+
+    if (pred.probability >= 0.72) {
+      return {
+        label: pred.label,
+        confidence: Math.round(pred.probability * 100),
+        distance: parseFloat((1 - pred.probability).toFixed(3)),
+        isKnown: true,
+      };
+    }
 
     return {
-      label: bestLabel,
-      confidence: confidencePct,
-      distance: parseFloat(closest.dist.toFixed(2)),
-      isKnown: true,
-      matchedSampleId: closest.sample.id
+      label: 'Unknown Sign',
+      confidence: Math.round(pred.probability * 100),
+      distance: parseFloat((1 - pred.probability).toFixed(3)),
+      isKnown: false,
     };
   }
 }

@@ -156,15 +156,11 @@ export const LiveRecognition: React.FC = () => {
       {/* Title & Mode Switcher */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-800/80 pb-4">
         <div>
-          <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-md bg-cyan-950/80 border border-cyan-500/30 text-cyan-300 text-xs font-mono font-semibold mb-1">
-            <Scan className="w-3.5 h-3.5" />
-            <span>MODULE A: COMPUTER VISION & CLASSIFICATION</span>
-          </div>
           <h2 className="text-2xl font-bold text-white tracking-tight">
-            Sign Recognition & Dataset Trainer
+            ISL Recognition &amp; Custom Sign Trainer
           </h2>
           <p className="text-xs text-slate-400">
-            Real-time MediaPipe Hand Landmarker (21 landmarks) + normalized Euclidean KNN classifier.
+            Pre-trained on 35 Indian Sign Language signs (1-hand &amp; 2-hand A–Z, 1–9) plus custom gestures from webcam or video.
           </p>
         </div>
 
@@ -287,7 +283,7 @@ export const LiveRecognition: React.FC = () => {
                   className="w-full py-3 px-4 rounded-xl bg-gradient-to-r from-cyan-400 to-blue-600 hover:from-cyan-300 hover:to-blue-500 disabled:bg-slate-800 disabled:text-slate-600 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 shadow-[0_0_20px_rgba(0,242,254,0.25)] transition-all cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>Capture Landmark Sample (63-dim)</span>
+                  <span>Capture 1-Hand / 2-Hand Sample</span>
                 </button>
               </div>
 

@@ -12,23 +12,13 @@ import { AboutPage } from './pages/AboutPage';
 import { ActivePage, AppDeviceStatus, ConversationMessage } from './types';
 import { mediaPipeService } from './services/mediapipeService';
 import { speechService } from './services/speechService';
+import { signClassifier } from './modules/signRecognition/classifier';
 
 export const App: React.FC = () => {
   const [activePage, setActivePage] = useState<ActivePage>('dashboard');
   const [targetSignSearch, setTargetSignSearch] = useState<string>('');
-  
-  // Shared Meeting / Dialogue History across modules
-  const [messages, setMessages] = useState<ConversationMessage[]>([
-    {
-      id: 'msg_welcome_init',
-      sender: 'system',
-      senderName: 'JARVIS Core',
-      text: 'JARVIS Communication Assistant initialized. Dual-hand tracking & speech engines ready.',
-      timestamp: Date.now() - 60000
-    }
-  ]);
+  const [messages, setMessages] = useState<ConversationMessage[]>([]);
 
-  // Telemetry status
   const [deviceStatus, setDeviceStatus] = useState<AppDeviceStatus>({
     cameraActive: false,
     micActive: false,
@@ -37,19 +27,18 @@ export const App: React.FC = () => {
     rightHandActive: false,
     ttsAvailable: speechService.isTTSAvailable(),
     sttAvailable: speechService.isSTTAvailable(),
-    mediaPipeReady: false
+    mediaPipeReady: false,
   });
 
-  // Check MediaPipe ready state periodically
   useEffect(() => {
+    signClassifier.loadMLPModel();
     const timer = setInterval(() => {
       const status = mediaPipeService.getStatus();
       setDeviceStatus(prev => ({
         ...prev,
-        mediaPipeReady: status.isReady
+        mediaPipeReady: status.isReady,
       }));
     }, 1500);
-
     return () => clearInterval(timer);
   }, []);
 
@@ -57,7 +46,7 @@ export const App: React.FC = () => {
     const newMessage: ConversationMessage = {
       ...msg,
       id: `msg_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
-      timestamp: Date.now()
+      timestamp: Date.now(),
     };
     setMessages(prev => [...prev, newMessage]);
   };
@@ -73,27 +62,16 @@ export const App: React.FC = () => {
 
   return (
     <div className="min-h-screen bg-[#070b14] text-slate-100 flex flex-col font-sans">
-      {/* Top Global Navigation Bar */}
-      <Navbar
-        deviceStatus={deviceStatus}
-        activePage={activePage}
-        onNavigate={(page) => setActivePage(page)}
-      />
+      <Navbar activePage={activePage} onNavigate={setActivePage} />
 
-      {/* Main App Layout */}
       <div className="flex-1 flex max-w-[1600px] w-full mx-auto">
-        {/* Navigation Sidebar */}
-        <Sidebar
-          activePage={activePage}
-          onNavigate={(page) => setActivePage(page)}
-        />
+        <Sidebar activePage={activePage} onNavigate={setActivePage} />
 
-        {/* Dynamic Page Workspace */}
         <main className="flex-1 p-4 lg:p-8 overflow-y-auto min-h-[calc(100vh-65px)]">
           {activePage === 'dashboard' && (
             <Dashboard
               deviceStatus={deviceStatus}
-              onNavigate={(page) => setActivePage(page)}
+              onNavigate={setActivePage}
               recentMessages={messages}
               onClearHistory={handleClearMessages}
             />
@@ -107,9 +85,7 @@ export const App: React.FC = () => {
             />
           )}
 
-          {activePage === 'recognition' && (
-            <LiveRecognition />
-          )}
+          {activePage === 'recognition' && <LiveRecognition />}
 
           {activePage === 'sign-to-speech' && (
             <SignToSpeech onAddMessage={handleAddMessage} />
@@ -117,7 +93,7 @@ export const App: React.FC = () => {
 
           {activePage === 'speech-to-text' && (
             <SpeechToText
-              onNavigate={(page) => setActivePage(page)}
+              onNavigate={setActivePage}
               onAddMessage={handleAddMessage}
               onSendToSign={handleForwardToSignFromSpeech}
             />
@@ -127,26 +103,15 @@ export const App: React.FC = () => {
             <TextToSign initialSearchText={targetSignSearch} />
           )}
 
-          {activePage === 'dictionary' && (
-            <DictionaryPage />
-          )}
+          {activePage === 'dictionary' && <DictionaryPage />}
 
-          {activePage === 'about' && (
-            <AboutPage />
-          )}
+          {activePage === 'about' && <AboutPage />}
         </main>
       </div>
 
-      {/* Futuristic Status Bar Footer */}
-      <footer className="border-t border-slate-800/80 bg-[#070b14] px-4 lg:px-8 py-3 text-xs text-slate-500 font-mono flex flex-col sm:flex-row items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-cyan-400"></span>
-          <span>JARVIS AI SYSTEM: ONLINE</span>
-        </div>
-        <div className="flex items-center gap-4">
-          <span>REAL-TIME NEURAL TRANSLATION</span>
-          <span className="text-slate-400">SIGN LANGUAGE REPOSITORY</span>
-        </div>
+      <footer className="border-t border-slate-800/80 bg-[#070b14] px-4 lg:px-8 py-3 text-xs text-slate-500 flex items-center justify-between">
+        <span>JARVIS — Indian Sign Language &amp; Multilingual Assistant</span>
+        <span className="text-slate-400">2-Hand ISL Recognition &bull; 3D Sign Video</span>
       </footer>
     </div>
   );
